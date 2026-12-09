@@ -16,7 +16,17 @@ $wopSpecsSha256 = [
     'interop/v1/interop-cases.json' => 'c920ca1a93ccb3899a659f59fed6ec4652cf9e1b3b58bbdac23c45ac3ed2353e',
 ];
 
+/** 本地副本与钉版 sha256 一致即可复用，免外网往返 */
+function wop_specs_cache_valid(string $path, string $expected): bool
+{
+    return is_file($path) && hash_file('sha256', $path) === $expected;
+}
+
 foreach ($wopSpecsSha256 as $src => $expected) {
+    $dest = __DIR__ . '/fixtures/' . basename($src);
+    if (wop_specs_cache_valid($dest, $expected)) {
+        continue;
+    }
     $url = 'https://raw.githubusercontent.com/wop-platform/wop-specs/' . WOP_SPECS_REF . "/{$src}";
     $data = file_get_contents($url);
     if ($data === false) {
@@ -28,5 +38,5 @@ foreach ($wopSpecsSha256 as $src => $expected) {
         fwrite(STDERR, "wop-specs {$src} sha256 mismatch：期望 {$expected}，实得 {$digest}；向量升级须先合 wop-specs PR 再同步钉版\n");
         exit(1);
     }
-    file_put_contents(__DIR__ . '/fixtures/' . basename($src), $data);
+    file_put_contents($dest, $data);
 }
