@@ -6,7 +6,7 @@ namespace Wop\Sdk\Tests;
 
 use PHPUnit\Framework\TestCase;
 
-/** specs_fetch 缓存命中判定三分支：hash 一致 / 不一致 / 文件缺失，全程不联网。 */
+/** specs_fetch 缓存命中判定三分支：hash 一致 / 不一致 / 文件缺失。断言本身不联网（夹具获取沿用 bootstrap 既有机制，冷缓存仍需一次网络）。 */
 final class SpecsFetchCacheTest extends TestCase
 {
     /** @var list<string> */

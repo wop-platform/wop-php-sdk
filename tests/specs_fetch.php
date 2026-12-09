@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /**
  * 黄金向量钉版拉取（对齐 java-sdk 构建期模式）：真源 wop-platform/wop-specs，
- * 副本不落库，按 ref+sha256 拉取校验，mismatch 即失败（fail-closed）。
+ * 副本不落库，缓存命中则复用，否则按 ref+sha256 拉取校验，mismatch 即失败（fail-closed）。
  * 升级流程见 CONTRIBUTING：先合 wop-specs PR，再同步 WOP_SPECS_REF 与下方 sha256。
  * 消费方：phpunit（tests/bootstrap.php）与 behat（FeatureContext）。
  */
