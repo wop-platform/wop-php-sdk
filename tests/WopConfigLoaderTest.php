@@ -96,6 +96,34 @@ final class WopConfigLoaderTest extends VectorCase
         WopConfigLoader::loadPath($path);
     }
 
+    public function testLoopbackHttpServerRootAccepted(): void
+    {
+        foreach ([
+            'http://localhost:8080/gateway/' => 'http://localhost:8080/gateway',
+            'HTTP://127.0.0.1:8080/gateway' => 'http://127.0.0.1:8080/gateway',
+            'http://[::1]:8080/gateway' => 'http://[::1]:8080/gateway',
+        ] as $root => $expected) {
+            // 路径级缓存按文件名命中，循环内改写同一路径必须清缓存才能读到新内容
+            WopConfigLoader::clearCache();
+            $path = $this->writeConfig(['serverRoot' => $root]);
+            self::assertSame($expected, WopConfigLoader::loadPath($path)->serverRoot);
+        }
+    }
+
+    public function testNonLoopbackHttpServerRootRejected(): void
+    {
+        foreach (['http://127.0.0.2/gateway', 'http://localhost./gateway', 'http://[::2]/gateway'] as $root) {
+            WopConfigLoader::clearCache();
+            $path = $this->writeConfig(['serverRoot' => $root]);
+            try {
+                WopConfigLoader::loadPath($path);
+                self::fail('回环之外的明文主机必须拒绝: ' . $root);
+            } catch (WopException $e) {
+                self::assertStringContainsString('serverRoot 须为 HTTPS 绝对 URL', $e->getMessage());
+            }
+        }
+    }
+
     public function testServerRootQueryFragmentRejected(): void
     {
         $path = $this->writeConfig(['serverRoot' => 'https://gw.example.com/gateway?x=1']);

@@ -74,8 +74,10 @@ final class ConfigValidator
         );
     }
 
-    /** K20：HTTPS 绝对 URL，拒绝 query/fragment。 */
-        /** 网关地址校验（K20：HTTPS 绝对 URL，拒 query/fragment），返回 trim 值。 */
+    /** http 明文唯一放行的回环主机：只认三个规范写法（K20）。 */
+    private const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
+
+    /** 网关地址校验（K20：HTTPS 绝对 URL，回环主机允许 http；拒 query/fragment），返回 trim 值。 */
     public static function validateGatewayUrl(string $value, string $fieldName): string
     {
         $trimmed = trim($value);
@@ -87,8 +89,15 @@ final class ConfigValidator
         if ($parts === false || !isset($parts['scheme'], $parts['host'])) {
             throw WopException::configuration($fieldName . ' 不是合法 URL: ' . $trimmed);
         }
-        if (strcasecmp($parts['scheme'], 'https') !== 0) {
-            throw WopException::configuration($fieldName . ' 须为 HTTPS 绝对 URL: ' . $trimmed);
+        $scheme = strtolower($parts['scheme']);
+        // 放行面刻意做小：不认 127.0.0.2、127.1 等变体，也不做 DNS 解析——判据若取决于
+        // 域名解析结果，安全边界就随运行环境漂移。
+        $plainLoopback = $scheme === 'http'
+            && in_array(strtolower(trim($parts['host'], '[]')), self::LOOPBACK_HOSTS, true);
+        if ($scheme !== 'https' && !$plainLoopback) {
+            throw WopException::configuration(
+                $fieldName . ' 须为 HTTPS 绝对 URL（仅 localhost / 127.0.0.1 / [::1] 允许 http）: ' . $trimmed
+            );
         }
         if (isset($parts['query']) || isset($parts['fragment'])) {
             throw WopException::configuration($fieldName . ' 不得含 query 或 fragment: ' . $trimmed);
@@ -96,7 +105,8 @@ final class ConfigValidator
 
         $path = $parts['path'] ?? '';
         $port = isset($parts['port']) ? ':' . $parts['port'] : '';
-        $normalized = 'https://' . strtolower($parts['host']) . $port . $path;
+        // parse_url 对 IPv6 保留方括号，无需还原
+        $normalized = $scheme . '://' . strtolower($parts['host']) . $port . $path;
         if (str_ends_with($normalized, '/')) {
             $normalized = substr($normalized, 0, -1);
         }
