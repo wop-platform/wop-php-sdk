@@ -16,27 +16,66 @@ $wopSpecsSha256 = [
     'interop/v1/interop-cases.json' => 'c920ca1a93ccb3899a659f59fed6ec4652cf9e1b3b58bbdac23c45ac3ed2353e',
 ];
 
-/** 本地副本与钉版 sha256 一致即可复用，免外网往返 */
+/**
+ * 本地副本与钉版 sha256 一致即可复用，免外网往返。
+ * 不可读的文件按未命中处理，且不发出 E_WARNING（phpunit 设了 failOnWarning，告警会直接中止测试）。
+ */
 function wop_specs_cache_valid(string $path, string $expected): bool
 {
-    return is_file($path) && hash_file('sha256', $path) === $expected;
+    if (!is_file($path) || !is_readable($path)) {
+        return false;
+    }
+    $actual = @hash_file('sha256', $path);
+
+    return is_string($actual) && $actual === $expected;
 }
 
-foreach ($wopSpecsSha256 as $src => $expected) {
-    $dest = __DIR__ . '/fixtures/' . basename($src);
-    if (wop_specs_cache_valid($dest, $expected)) {
-        continue;
+/**
+ * 确保夹具目录内每个向量都就绪：命中直接复用，否则 $fetch 取字节、校验后原子落盘。
+ * 写入走同目录临时文件 + rename，并发测试运行器不会读到半截文件。
+ *
+ * @param array<string, string> $specs src => sha256
+ * @param callable(string): (string|false) $fetch
+ * @param (callable(string): void)|null $report 诊断输出，默认写 STDERR
+ */
+function wop_specs_ensure_fixtures(string $dir, array $specs, callable $fetch, ?callable $report = null): bool
+{
+    $report ??= static fn (string $message) => fwrite(STDERR, $message . "\n");
+    foreach ($specs as $src => $expected) {
+        $dest = $dir . '/' . basename($src);
+        if (wop_specs_cache_valid($dest, $expected)) {
+            continue;
+        }
+        $url = 'https://raw.githubusercontent.com/wop-platform/wop-specs/' . WOP_SPECS_REF . "/{$src}";
+        $data = $fetch($url);
+        if ($data === false) {
+            $report("wop-specs {$src} 拉取失败");
+
+            return false;
+        }
+        $digest = hash('sha256', $data);
+        if ($digest !== $expected) {
+            $report("wop-specs {$src} sha256 mismatch：期望 {$expected}，实得 {$digest}；向量升级须先合 wop-specs PR 再同步钉版");
+
+            return false;
+        }
+        $tmp = $dest . '.' . getmypid() . '.tmp';
+        if (file_put_contents($tmp, $data) === false || !rename($tmp, $dest)) {
+            @unlink($tmp);
+            $report("wop-specs {$src} 落盘失败");
+
+            return false;
+        }
     }
-    $url = 'https://raw.githubusercontent.com/wop-platform/wop-specs/' . WOP_SPECS_REF . "/{$src}";
-    $data = file_get_contents($url);
-    if ($data === false) {
-        fwrite(STDERR, "wop-specs {$src} 拉取失败\n");
-        exit(1);
-    }
-    $digest = hash('sha256', $data);
-    if ($digest !== $expected) {
-        fwrite(STDERR, "wop-specs {$src} sha256 mismatch：期望 {$expected}，实得 {$digest}；向量升级须先合 wop-specs PR 再同步钉版\n");
-        exit(1);
-    }
-    file_put_contents($dest, $data);
+
+    return true;
+}
+
+$wopSpecsReady = wop_specs_ensure_fixtures(
+    __DIR__ . '/fixtures',
+    $wopSpecsSha256,
+    static fn (string $url): string|false => @file_get_contents($url),
+);
+if (!$wopSpecsReady) {
+    exit(1);
 }
