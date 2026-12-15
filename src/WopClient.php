@@ -148,14 +148,12 @@ final class WopClient
         ?string $subMchId = null,
     ): RequestDraft {
         EncryptHeader::validateLevel($level);
-        // 统一契约：body 归一为 wire 前明文，编码失败在签名与网络 IO 之前抛出
         $payload = self::normalizeBody($body);
         // 附录 I/I2：requestId 构造即校验（fail-fast，不延迟到发送前）
         $resolvedRequestId = RequestId::resolve($requestId);
         // ISV D-13：子商户身份头构造即校验（fail-fast，与 requestId 同链）
         $resolvedSubMchId = SubMchId::resolve($subMchId);
         $isL2 = \strcasecmp($level, EncryptHeader::LEVEL_L2) === 0;
-        // 附录 O5：L2 请求必须携带非空 body；无 body 构造即拒（不静默降级明文、不加密空明文）
         if ($isL2 && $payload === null) {
             throw WopException::configuration('L2 加密需要非空 body');
         }
@@ -372,15 +370,6 @@ final class WopClient
             : VerifyResult::ok($plaintext);
     }
 
-    /**
-     * body 归一（统一契约三段）：null 与 '' → 无 body；string → 原文 wire 字节；
-     * array/object（JsonSerializable 由 json_encode 原生支持）→ UTF-8 JSON wire 字节。
-     *
-     * @param string|array<array-key, mixed>|object|null $body
-     * @return string|null null = 无 body
-     *
-     * @throws WopException configuration 类（JSON 编码失败：INF/NAN、不可序列化资源等）
-     */
     private static function normalizeBody(string|array|object|null $body): ?string
     {
         if ($body === null || $body === '') {
