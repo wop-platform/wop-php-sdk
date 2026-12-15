@@ -89,14 +89,14 @@ L2 wire body 恒为 JSON 信封 `{"encrypted":"<base64url 密文>"}`（与网关
 
 | 值 | 线上形态 |
 |------|------|
-| `DateTimeInterface`（含子类） | `yyyy-MM-dd HH:mm:ss`，+08:00 墙钟；微秒非零追加 `.SSS`（毫秒，截断），如 `2026-12-15 17:00:00.123` |
+| `DateTimeInterface`（含子类） | `yyyy-MM-dd HH:mm:ss`，+08:00 墙钟；微秒非零追加 `.SSS`（毫秒，截断），如 `2026-12-15 17:00:00.123`；换算后年份须在 `0001–9999` 内 |
 | `int`、`float`、`string`、`bool`、`null`、数组 | `json_encode` 标准输出，SDK 不改写 |
 | `JsonSerializable` 对象、backed 枚举 | `jsonSerialize()` 的返回值 / backing 值 |
 | 其它对象的公开属性 | JSON 对象；private / protected 属性不上线；一个属性都没有的对象输出 `{}` |
 
 digest 与 L2 加密都覆盖编码后的字节。
 下列值没有忠实的 JSON 表示，在签名与网络 IO 之前抛 `WopException`（configuration 类）：
-`NAN` / `INF`、资源、闭包、纯枚举、循环引用、嵌套超过 512 层，
+`NAN` / `INF`、资源、闭包、纯枚举、循环引用、嵌套超过 512 层、日期时间换算到 +08:00 后年份不在 `0001–9999` 内（如年份 0、负年份或 UTC `9999-12-31 20:00:00`），
 以及有 private / protected 属性却没有任何公开属性的对象（如只有 private 属性与 getter 的 DTO）——这类 DTO 改用公开属性或实现 `JsonSerializable`，
 注意 `jsonSerialize()` 的返回值不经归一，日期时间要自行格式化。
 一个属性都没有的对象（含属性全是未初始化的 typed 属性、空 `ArrayObject` / `ArrayIterator`、空匿名类）按 O6.5 输出 `{}`，不报错。

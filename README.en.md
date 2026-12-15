@@ -94,7 +94,7 @@ change from earlier versions, which silently downgraded to a plaintext request (
 
 | Value | Wire form |
 |-------|----------|
-| `DateTimeInterface` (incl. subclasses) | `yyyy-MM-dd HH:mm:ss` on the +08:00 wall clock; a non-zero microsecond part appends `.SSS` (milliseconds, truncated), e.g. `2026-12-15 17:00:00.123` |
+| `DateTimeInterface` (incl. subclasses) | `yyyy-MM-dd HH:mm:ss` on the +08:00 wall clock; a non-zero microsecond part appends `.SSS` (milliseconds, truncated), e.g. `2026-12-15 17:00:00.123`; the year after conversion must be within `0001–9999` |
 | `int`, `float`, `string`, `bool`, `null`, arrays | Standard `json_encode` output; the SDK does not rewrite them |
 | `JsonSerializable` objects, backed enums | The `jsonSerialize()` return value / the backing value |
 | Public properties of any other object | JSON object; private / protected properties are not sent; an object with no properties at all encodes as `{}` |
@@ -102,7 +102,7 @@ change from earlier versions, which silently downgraded to a plaintext request (
 The digest and L2 encryption both cover the encoded bytes.
 The following values have no faithful JSON representation and throw `WopException` (configuration class)
 before signing and network IO: `NAN` / `INF`, resources, closures, non-backed enums, circular references,
-nesting deeper than 512 levels, and any object whose private / protected properties are filtered out leaving no public properties
+nesting deeper than 512 levels, a date-time whose year after conversion to +08:00 falls outside `0001–9999` (e.g. year 0, a negative year, or UTC `9999-12-31 20:00:00`), and any object whose private / protected properties are filtered out leaving no public properties
 (e.g. a DTO holding only private properties and getters) — switch such a DTO to public properties or implement `JsonSerializable`,
 and note that the `jsonSerialize()` return value is not normalized, so format date-times yourself.
 An object with no properties at all (including uninitialized typed properties, an empty `ArrayObject` / `ArrayIterator`, or an empty anonymous class) encodes as `{}`.
