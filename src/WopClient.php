@@ -429,7 +429,7 @@ final class WopClient
         if (\is_object($value)) {
             // jsonSerialize() 的返回值是 body 值树的一部分：取一次、归一，换成只回放结果的包装对象
             if ($value instanceof \JsonSerializable) {
-                // 返回值各计一层：不计时，每次返回新对象的 jsonSerialize() 会让归一无界递归
+                // 返回 JsonSerializable 时各计一层：不计时，每次返回新对象的 jsonSerialize() 会让归一无界递归
                 if ($depth >= self::MAX_BODY_DEPTH) {
                     throw WopException::configuration('body 嵌套深度超过 ' . self::MAX_BODY_DEPTH . ' 层');
                 }
@@ -439,7 +439,9 @@ final class WopClient
                 }
                 $path[$id] = $value;
                 $data = $value->jsonSerialize();
-                $normalized = self::normalizeForJson($data, $path, $depth + 1) ?? $data;
+                // 返回容器沿用当前层，与普通对象属性表同口径；只有返回 JsonSerializable 才多占一层
+                $nextDepth = $data instanceof \JsonSerializable ? $depth + 1 : $depth;
+                $normalized = self::normalizeForJson($data, $path, $nextDepth) ?? $data;
                 unset($path[$id]);
                 return new class($normalized) implements \JsonSerializable {
                     /** @param mixed $value 归一后的 jsonSerialize() 返回值 */

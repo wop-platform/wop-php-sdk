@@ -166,6 +166,7 @@ final class WopClientEncodingFidelityTest extends VectorCase
         yield '空 SplStack 输出 {}' => [['m' => new \SplStack()], '{"m":{}}'];
         yield '空 WeakMap 输出 {}' => [['m' => new \WeakMap()], '{"m":{}}'];
         yield 'Countable 有公开属性：按公开属性编码' => [['m' => new CountedDto()], '{"m":{"n":1}}'];
+        yield 'jsonSerialize 返回空 SplStack 输出 {}' => [new PayloadDto(['m' => new \SplStack()]), '{"m":{}}'];
         $leaf = (object) ['v' => 1];
         yield '同一对象出现在兄弟位置不是环' => [['l' => $leaf, 'r' => $leaf], '{"l":{"v":1},"r":{"v":1}}'];
     }
@@ -287,6 +288,14 @@ final class WopClientEncodingFidelityTest extends VectorCase
             ['m' => $generator],
             'body 含无法编码为 JSON 的对象（无公开属性）: Generator',
         ];
+        yield 'jsonSerialize 返回非空 SplStack' => [
+            new PayloadDto(['m' => $stack]),
+            'body 含无法编码为 JSON 的对象（无公开属性）: SplStack',
+        ];
+        yield 'jsonSerialize 返回 Generator' => [
+            new PayloadDto(['m' => $generator]),
+            'body 含无法编码为 JSON 的对象（无公开属性）: Generator',
+        ];
     }
 
     #[DataProvider('wireVectors')]
@@ -339,6 +348,81 @@ final class WopClientEncodingFidelityTest extends VectorCase
         // 深层结构不进数据提供器：Xdebug develop 模式下 PHPUnit 构建套件时逐层遍历数据集
         $this->assertSame('"end"', $this->build(new ChainDto(511))->wireBody);
         $this->assertRejectedBeforeSigning(new ChainDto(512), 'body 嵌套深度超过 512 层');
+    }
+
+    /** JsonSerializable 返回容器不额外占层：512 层数组放行，513 层拒绝，与裸数组同口径。 */
+    public function testJsonSerializeReturnedArrayIsDepthNeutral(): void
+    {
+        $arrays = 1;
+        for ($i = 0; $i < 512; $i++) {
+            $arrays = [$arrays];
+        }
+
+        $this->assertSame(
+            \str_repeat('[', 512) . '1' . \str_repeat(']', 512),
+            $this->build(new PayloadDto($arrays))->wireBody
+        );
+        $this->assertRejectedBeforeSigning(new PayloadDto([$arrays]), 'body 嵌套深度超过 512 层');
+    }
+
+    /** 链末端返回空对象与返回标量同口径：占的是普通对象而非额外 JsonSerializable 层。 */
+    public function testJsonSerializeChainEndingInEmptyObjectIsBoundedByDepthLimit(): void
+    {
+        $this->assertSame('{}', $this->build(new ObjectChainDto(511))->wireBody);
+        $this->assertRejectedBeforeSigning(new ObjectChainDto(512), 'body 嵌套深度超过 512 层');
+    }
+
+    /** JsonSerializable 返回对象、对象属性再是 JsonSerializable 返回数组：深度口径与普通对象属性表一致。 */
+    public function testJsonSerializeNestedObjectAndContainerShareDepthRule(): void
+    {
+        $arrays = 1;
+        for ($i = 0; $i < 511; $i++) {
+            $arrays = [$arrays];
+        }
+
+        $wire = $this->build(new PayloadDto((object) ['inner' => new PayloadDto($arrays)]))->wireBody;
+        $this->assertSame(
+            '{"inner":' . \str_repeat('[', 511) . '1' . \str_repeat(']', 511) . '}',
+            $wire
+        );
+        $this->assertRejectedBeforeSigning(
+            new PayloadDto((object) ['inner' => new PayloadDto([$arrays])]),
+            'body 嵌套深度超过 512 层'
+        );
+    }
+
+    /** 返回值内嵌的 JsonSerializable 各自只调用一次，包装对象只回放结果。 */
+    public function testNestedJsonSerializableIsInvokedOnceAndReplayed(): void
+    {
+        $inner = new CountingDto();
+        $outer = new CountingPayloadDto(['inner' => $inner]);
+
+        $wire = $this->build($outer)->wireBody;
+
+        $this->assertSame('{"inner":{"call":1}}', $wire);
+        $this->assertSame(1, $outer->calls);
+        $this->assertSame(1, $inner->calls);
+    }
+
+    /** 返回值里的引用槽指向调用方变量或对象：归一不写穿调用方。 */
+    public function testJsonSerializeReturnedReferencesDoNotWriteThrough(): void
+    {
+        $at = new \DateTime('2026-12-15 17:00:00', new \DateTimeZone('+08:00'));
+        $obj = new OpenDto();
+        $obj->at = $at;
+        $payload = ['memo' => 'x'];
+        $payload['at'] = &$at;
+        $payload['obj'] = &$obj;
+
+        $draft = $this->build(new PayloadDto($payload));
+
+        $this->assertSame(
+            '{"memo":"x","at":"2026-12-15 17:00:00","obj":{"at":"2026-12-15 17:00:00"}}',
+            $draft->wireBody
+        );
+        $this->assertSame($at, $payload['at']);
+        $this->assertSame($obj, $payload['obj']);
+        $this->assertSame($at, $obj->at);
     }
 
     /** 对照：同一私钥不可用的客户端遇到合法 body 会走到签名，抛的是 RSA 私钥解析失败。 */
@@ -541,6 +625,32 @@ final class ChainDto implements \JsonSerializable
     public function jsonSerialize(): mixed
     {
         return $this->links > 0 ? new self($this->links - 1) : 'end';
+    }
+}
+
+/** jsonSerialize() 返回链上的下一个对象，末端是空对象。 */
+final class ObjectChainDto implements \JsonSerializable
+{
+    public function __construct(private int $links) {}
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->links > 0 ? new self($this->links - 1) : new \stdClass();
+    }
+}
+
+/** 每次调用 jsonSerialize() 计数，并原样回放构造时给的值。 */
+final class CountingPayloadDto implements \JsonSerializable
+{
+    public int $calls = 0;
+
+    public function __construct(private mixed $payload) {}
+
+    public function jsonSerialize(): mixed
+    {
+        $this->calls++;
+
+        return $this->payload;
     }
 }
 
