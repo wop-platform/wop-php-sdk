@@ -144,6 +144,28 @@ final class WopClientEncodingFidelityTest extends VectorCase
             ['s' => new \ArrayObject(['a' => 1])],
             '{"s":{"a":1}}',
         ];
+        // jsonSerialize() 的返回值是 body 值树的一部分：与 body 其它位置同规则归一
+        yield 'jsonSerialize 返回的 DateTime / DateTimeImmutable 按 O6.4 输出' => [
+            [
+                'dto' => new PayloadDto([
+                    'at' => new \DateTimeImmutable('2026-12-15 09:00:00Z'),
+                    'dt' => new \DateTime('2026-12-15 09:00:00.5Z'),
+                ]),
+            ],
+            '{"dto":{"at":"2026-12-15 17:00:00","dt":"2026-12-15 17:00:00.500"}}',
+        ];
+        yield '顶层 body 是 JsonSerializable：同样归一' => [
+            new PayloadDto(['at' => new \DateTimeImmutable('2026-12-15 09:00:00Z')]),
+            '{"at":"2026-12-15 17:00:00"}',
+        ];
+        yield 'backed 枚举实现 JsonSerializable：以 jsonSerialize 返回值为准' => [
+            ['s' => SerializedStatus::On],
+            '{"s":{"k":"paid"}}',
+        ];
+        // O6.5：没有可见属性的容器与生成器，空的照常输出 {}
+        yield '空 SplStack 输出 {}' => [['m' => new \SplStack()], '{"m":{}}'];
+        yield '空 WeakMap 输出 {}' => [['m' => new \WeakMap()], '{"m":{}}'];
+        yield 'Countable 有公开属性：按公开属性编码' => [['m' => new CountedDto()], '{"m":{"n":1}}'];
         $leaf = (object) ['v' => 1];
         yield '同一对象出现在兄弟位置不是环' => [['l' => $leaf, 'r' => $leaf], '{"l":{"v":1},"r":{"v":1}}'];
     }
@@ -217,6 +239,54 @@ final class WopClientEncodingFidelityTest extends VectorCase
             ['when' => new \DateTimeImmutable('0001-01-01 00:00:00+09:00')],
             'body 日期时间换算到 +08:00 后年份 0 超出 0001–9999',
         ];
+        // jsonSerialize() 的返回值按 body 值树的同一规则判定
+        yield 'jsonSerialize 返回只有 private 属性的对象' => [
+            new PayloadDto(['secret' => new HiddenDto()]),
+            'body 含无法编码为 JSON 的对象（无公开属性）: ' . HiddenDto::class,
+        ];
+        yield 'jsonSerialize 返回 $this：循环引用' => [
+            new SelfDto(),
+            'body 存在循环引用: ' . SelfDto::class,
+        ];
+        yield 'jsonSerialize 返回含自身的数组：循环引用' => [
+            new SelfArrayDto(),
+            'body 存在循环引用: ' . SelfArrayDto::class,
+        ];
+        yield 'jsonSerialize 返回 NAN' => [
+            new PayloadDto(['x' => \NAN]),
+            'body JSON 编码失败: Inf and NaN cannot be JSON encoded',
+        ];
+        yield 'jsonSerialize 返回资源句柄' => [
+            new PayloadDto(['h' => \fopen('php://memory', 'r')]),
+            'body JSON 编码失败: Type is not supported',
+        ];
+        // O6.5：没有可见属性的非空容器与生成器，内容不会上线
+        $stack = new \SplStack();
+        $stack->push(1);
+        $storage = new \SplObjectStorage();
+        $storage[$stack] = 'v';
+        $weak = new \WeakMap();
+        $weakKey = new \stdClass();
+        $weak[$weakKey] = 1;
+        $generator = (static function () { yield 1; yield 2; })();
+        $generator->current();
+        yield '非空 SplStack：内容不作为属性上线' => [
+            ['m' => $stack],
+            'body 含无法编码为 JSON 的对象（无公开属性）: SplStack',
+        ];
+        yield '非空 SplObjectStorage：内容不作为属性上线' => [
+            ['m' => $storage],
+            'body 含无法编码为 JSON 的对象（无公开属性）: SplObjectStorage',
+        ];
+        // WeakMap 的键是弱引用：键随本条数据集一起持有，不依赖其它数据集的对象
+        yield '有键的 WeakMap：内容不作为属性上线' => [
+            ['m' => $weak, 'key' => $weakKey],
+            'body 含无法编码为 JSON 的对象（无公开属性）: WeakMap',
+        ];
+        yield 'Generator（已 yield 一个值）：内容不作为属性上线' => [
+            ['m' => $generator],
+            'body 含无法编码为 JSON 的对象（无公开属性）: Generator',
+        ];
     }
 
     #[DataProvider('wireVectors')]
@@ -232,6 +302,43 @@ final class WopClientEncodingFidelityTest extends VectorCase
     public function testUnencodableBodyIsRejectedBeforeSigningAndNetwork(mixed $body, string $message): void
     {
         $this->assertRejectedBeforeSigning($body, $message);
+    }
+
+    /** 每个 JsonSerializable 出现位置只调用一次 jsonSerialize()：兄弟位置两次就是两次，线上字节取自各自的返回值。 */
+    public function testJsonSerializeIsInvokedOncePerPosition(): void
+    {
+        $dto = new CountingDto();
+
+        $wire = $this->build(['l' => $dto, 'r' => $dto])->wireBody;
+
+        $this->assertSame('{"l":{"call":1},"r":{"call":2}}', $wire);
+        $this->assertSame(2, $dto->calls);
+    }
+
+    /** jsonSerialize() 是调用方代码：它抛的异常原样冒泡，不包装成配置类错误，也不触网。 */
+    public function testJsonSerializeExceptionPropagatesUnwrapped(): void
+    {
+        $transport = new NetworkSpyTransport();
+
+        try {
+            $this->clientWithUnusablePrivateKey($transport)->execute('POST', self::PATH, new ThrowingDto());
+            $this->fail('jsonSerialize() 抛出的异常应冒泡');
+        } catch (\RuntimeException $e) {
+            $this->assertSame(\RuntimeException::class, $e::class);
+            $this->assertSame('调用方代码失败', $e->getMessage());
+        }
+        $this->assertSame([], $transport->calls);
+    }
+
+    /**
+     * jsonSerialize() 每次返回新对象时没有可识别的环：返回值各计一层深度。
+     * 512 个对象照常编码，第 513 个按深度上限拒绝。
+     */
+    public function testJsonSerializeChainIsBoundedByDepthLimit(): void
+    {
+        // 深层结构不进数据提供器：Xdebug develop 模式下 PHPUnit 构建套件时逐层遍历数据集
+        $this->assertSame('"end"', $this->build(new ChainDto(511))->wireBody);
+        $this->assertRejectedBeforeSigning(new ChainDto(512), 'body 嵌套深度超过 512 层');
     }
 
     /** 对照：同一私钥不可用的客户端遇到合法 body 会走到签名，抛的是 RSA 私钥解析失败。 */
@@ -375,7 +482,90 @@ final class MemoDto implements \JsonSerializable
     }
 }
 
-/** 带公开日期属性的 JsonSerializable：json_encode 走 jsonSerialize()，不编公开属性。 */
+/** jsonSerialize() 原样回放构造时给的值。 */
+final class PayloadDto implements \JsonSerializable
+{
+    public function __construct(private mixed $payload) {}
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->payload;
+    }
+}
+
+/** jsonSerialize() 返回自身。 */
+final class SelfDto implements \JsonSerializable
+{
+    public function jsonSerialize(): self
+    {
+        return $this;
+    }
+}
+
+/** jsonSerialize() 返回含自身的数组。 */
+final class SelfArrayDto implements \JsonSerializable
+{
+    /** @return array{self: self} */
+    public function jsonSerialize(): array
+    {
+        return ['self' => $this];
+    }
+}
+
+/** jsonSerialize() 抛调用方的异常。 */
+final class ThrowingDto implements \JsonSerializable
+{
+    public function jsonSerialize(): never
+    {
+        throw new \RuntimeException('调用方代码失败');
+    }
+}
+
+/** 每次调用 jsonSerialize() 计数，并回放调用序号。 */
+final class CountingDto implements \JsonSerializable
+{
+    public int $calls = 0;
+
+    /** @return array{call: int} */
+    public function jsonSerialize(): array
+    {
+        return ['call' => ++$this->calls];
+    }
+}
+
+/** jsonSerialize() 返回链上的下一个对象：自身之后再往下 $links 个对象，末端是标量。 */
+final class ChainDto implements \JsonSerializable
+{
+    public function __construct(private int $links) {}
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->links > 0 ? new self($this->links - 1) : 'end';
+    }
+}
+
+/** 实现 Countable 且有公开属性。 */
+final class CountedDto implements \Countable
+{
+    public int $n = 1;
+
+    public function count(): int
+    {
+        return 5;
+    }
+}
+
+/** backed 枚举同时实现 JsonSerializable：以 jsonSerialize() 的返回值为准。 */
+enum SerializedStatus: string implements \JsonSerializable
+{
+    case On = 'PAID';
+
+    /** @return array{k: string} */
+    public function jsonSerialize(): array
+    {
+        return ['k' => 'paid'];
+    }
+}
 final class MemoWithDateDto implements \JsonSerializable
 {
     public \DateTime $at;
