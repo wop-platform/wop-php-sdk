@@ -462,10 +462,15 @@ final class WopClient
         return null;
     }
 
-    /** 日期时间换成 +08:00 墙钟：微秒全零不带小数，否则追加毫秒三位（截断）。 */
+    /** 日期时间换成 +08:00 墙钟（年份须在 0001–9999）：微秒全零不带小数，否则追加毫秒三位（截断）。 */
     private static function formatWallClock(\DateTimeInterface $value): string
     {
         $wall = \DateTime::createFromInterface($value)->setTimezone(new \DateTimeZone('+08:00'));
+        // format('Y') 对负年份返回带符号串（如 "-0001"），先转 int 再比范围
+        $year = (int) $wall->format('Y');
+        if ($year < 1 || $year > 9999) {
+            throw WopException::configuration('body 日期时间换算到 +08:00 后年份 ' . $year . ' 超出 0001–9999');
+        }
         [$second, $micro] = \explode(',', $wall->format('Y-m-d H:i:s,u'));
         return $micro === '000000' ? $second : $second . '.' . \substr($micro, 0, 3);
     }
