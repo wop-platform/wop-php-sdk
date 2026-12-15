@@ -438,13 +438,17 @@ final class WopClient
                 throw WopException::configuration('body 存在循环引用: ' . \get_class($value));
             }
             $props = [];
+            $hidden = false;
             foreach ((array) $value as $key => $item) {
                 // "\0" 前缀键是 private/protected 属性，json_encode 同样不输出
                 if (\is_int($key) || !\str_starts_with($key, "\0")) {
                     $props[$key] = $item;
+                } else {
+                    $hidden = true;
                 }
             }
-            if ($props === [] && \get_class($value) !== \stdClass::class) {
+            // 只有被过滤掉的属性才是丢数据；一个属性都没有的对象输出 {}
+            if ($hidden && $props === []) {
                 throw WopException::configuration(
                     'body 含无法编码为 JSON 的对象（无公开属性）: ' . \get_class($value)
                 );

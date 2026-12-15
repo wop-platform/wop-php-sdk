@@ -126,6 +126,10 @@ final class WopClientEncodingFidelityTest extends VectorCase
             '{"status":"PAID","level":3}',
         ];
         yield 'JsonSerializable 对象输出不变' => [['dto' => new MemoDto()], '{"dto":{"memo":"x"}}'];
+        yield 'JsonSerializable 带公开日期属性：仍走 jsonSerialize 返回值' => [
+            ['dto' => new MemoWithDateDto()],
+            '{"dto":{"memo":"x"}}',
+        ];
         yield '混合可见性：只出公开属性' => [['dto' => new HalfHiddenDto()], '{"dto":{"count":3}}'];
         yield 'ArrayObject 嵌套：storage 原样编码' => [
             ['s' => new \ArrayObject(['a' => 1])],
@@ -321,6 +325,23 @@ final class OpenDto
 
 final class MemoDto implements \JsonSerializable
 {
+    /** @return array<string, string> */
+    public function jsonSerialize(): array
+    {
+        return ['memo' => 'x'];
+    }
+}
+
+/** 带公开日期属性的 JsonSerializable：json_encode 走 jsonSerialize()，不编公开属性。 */
+final class MemoWithDateDto implements \JsonSerializable
+{
+    public \DateTime $at;
+
+    public function __construct()
+    {
+        $this->at = new \DateTime('2026-12-15 09:00:00Z');
+    }
+
     /** @return array<string, string> */
     public function jsonSerialize(): array
     {
