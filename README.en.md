@@ -96,19 +96,24 @@ change from earlier versions, which silently downgraded to a plaintext request (
 |-------|----------|
 | `DateTimeInterface` (incl. subclasses) | `yyyy-MM-dd HH:mm:ss` on the +08:00 wall clock; a non-zero microsecond part appends `.SSS` (milliseconds, truncated), e.g. `2026-12-15 17:00:00.123`; the year after conversion must be within `0001–9999` |
 | `int`, `float`, `string`, `bool`, `null`, arrays | Standard `json_encode` output; the SDK does not rewrite them |
-| `JsonSerializable` objects, backed enums | The `jsonSerialize()` return value / the backing value |
+| `JsonSerializable` objects, backed enums | The `jsonSerialize()` return value (normalized by the same rules) / the backing value |
 | Public properties of any other object | JSON object; private / protected properties are not sent; an object with no properties at all encodes as `{}` |
 
 The digest and L2 encryption both cover the encoded bytes.
 The following values have no faithful JSON representation and throw `WopException` (configuration class)
 before signing and network IO: `NAN` / `INF`, resources, closures, non-backed enums, circular references,
-nesting deeper than 512 levels, a date-time whose year after conversion to +08:00 falls outside `0001–9999` (e.g. year 0, a negative year, or UTC `9999-12-31 20:00:00`), and any object whose private / protected properties are filtered out leaving no public properties
-(e.g. a DTO holding only private properties and getters) — switch such a DTO to public properties or implement `JsonSerializable`,
-and note that the `jsonSerialize()` return value is not normalized, so format date-times yourself.
-An object with no properties at all (including uninitialized typed properties, an empty `ArrayObject` / `ArrayIterator`, or an empty anonymous class) encodes as `{}`.
+nesting deeper than 512 levels, a date-time whose year after conversion to +08:00 falls outside `0001–9999` (e.g. year 0, a negative year, or UTC `9999-12-31 20:00:00`),
+any object whose private / protected properties are filtered out leaving no public properties (e.g. a DTO holding only private properties and getters),
+and any container with no public properties that holds content (a non-empty `SplStack`, `SplObjectStorage` or `WeakMap`, or any `Generator`).
+Switch such a DTO to public properties or implement `JsonSerializable`, and pass containers as arrays; empty containers still encode as `{}`.
+`jsonSerialize()` is called exactly once per occurrence, and an exception it throws propagates unchanged.
+An object with no properties at all (including uninitialized typed properties, an empty `ArrayObject` / `ArrayIterator`, an empty anonymous class, or an empty `SplStack` / `WeakMap`) encodes as `{}`.
 
 PHP has neither a decimal type nor a date-only type, and an integer literal beyond int64 becomes a float at the language level.
 Pass amounts, date-only values and big integers as strings; the SDK sends them verbatim.
+PHP has no date-time type without a time zone either: `new DateTime('2026-12-15 17:00:00')` carries `date.timezone`, and the SDK converts it to +08:00 as a zoned value; pass the `+08:00` time zone explicitly to send the wall clock verbatim.
+A top-level `string` body is sent verbatim without UTF-8 validation; invalid UTF-8 is rejected only inside value encoding.
+With Xdebug loaded in develop mode, recursive normalization is capped by `xdebug.max_nesting_level`, so the encodable depth is below 512; the SDK neither reads nor changes debugger settings.
 JSON bytes are not guaranteed identical across languages (field order and float formatting vary by encoder).
 
 ```php
