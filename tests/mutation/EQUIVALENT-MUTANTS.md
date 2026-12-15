@@ -56,5 +56,5 @@
 | 36 | `WopClient.php:270` | str-empty | `'响应套件 ' . $s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
 | 37 | `WopClient.php:282` | bool-flip | `if (!\in_array(self:` | TODO: owner 复核论证 |
 | 38 | `WopClient.php:304` | str-empty | `'签名长度 ' . \s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
-| 39 | `WopClient.php:502` | str-empty | `throw new WopExcepti` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
-| 40 | `WopClient.php:512` | int-plus1 | `return (int) (\micro` | TODO: owner 复核论证 |
+| 39 | `WopClient.php:531` | str-empty | `throw new WopExcepti` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
+| 40 | `WopClient.php:541` | int-plus1 | `return (int) (\micro` | TODO: owner 复核论证 |
