@@ -116,6 +116,11 @@ final class WopClientEncodingFidelityTest extends VectorCase
             '{"0":"2026-12-15 17:00:00","1":"x"}',
         ];
         yield '空 stdClass 输出 {}' => [['dto' => new \stdClass()], '{"dto":{}}'];
+        // O6.5：一个属性都没有的对象是合法的空对象，编码成 {} 不丢数据
+        yield '空匿名类输出 {}' => [['m' => new class {}], '{"m":{}}'];
+        yield '属性全是未初始化 typed 属性的对象输出 {}' => [['m' => new UninitializedDto()], '{"m":{}}'];
+        yield '空 ArrayObject 输出 {}' => [['m' => new \ArrayObject([])], '{"m":{}}'];
+        yield '空 ArrayIterator 输出 {}' => [['m' => new \ArrayIterator([])], '{"m":{}}'];
         yield 'BackedEnum 输出 backing 值' => [
             ['status' => Status::Paid, 'level' => Level::Three],
             '{"status":"PAID","level":3}',
@@ -148,6 +153,10 @@ final class WopClientEncodingFidelityTest extends VectorCase
         yield '属性全部 private/protected 的对象' => [
             new HiddenDto(),
             'body 含无法编码为 JSON 的对象（无公开属性）: ' . HiddenDto::class,
+        ];
+        yield 'private 属性加未初始化的公开属性：仍无公开属性' => [
+            new SealedDto(),
+            'body 含无法编码为 JSON 的对象（无公开属性）: ' . SealedDto::class,
         ];
         yield '闭包' => [['f' => static fn () => 1], 'body 含无法编码为 JSON 的闭包'];
         yield '纯枚举' => [
@@ -281,6 +290,20 @@ final class HiddenDto
     private int $amount = 100;
 
     protected string $memo = 'x';
+}
+
+/** 一个属性都没有：json_encode 编成 {}，不丢数据。 */
+final class UninitializedDto
+{
+    public ?int $x;
+}
+
+/** private 属性被过滤、公开属性未初始化：json_encode 只出 {}。 */
+final class SealedDto
+{
+    private int $amount = 100;
+
+    public ?int $x;
 }
 
 /** 私有属性按 json_encode 既有语义不上线。 */
