@@ -53,6 +53,10 @@ ADR 0001 让 value body 直接走 `json_encode`。两类值因此原样失真上
 又不拒绝 `json_encode` 本来能编码的 body。
 对象环（对象出现在自己的后代里）单独报循环引用；同一对象出现在兄弟位置不是环。
 
+归一是 PHP 递归。Xdebug 的 develop 模式按自己的 `xdebug.max_nesting_level` 中止更深的递归
+（实测：配置为 512 帧时，512 层的 body 被 Xdebug 中止而不是抛 `WopException`）。
+SDK 不读取也不改写调试器配置；测试断言深度边界时临时调高它。
+
 ### PHP 语言层的边界
 
 - 没有纯日期类型：午夜的 `DateTime` 是日期时间，输出 `yyyy-MM-dd 00:00:00`。纯日期用字符串传。
