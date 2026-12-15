@@ -1,7 +1,8 @@
 name: Release
 
-# 打 tag 即发布：Packagist 经 GitHub webhook 自动同步 tag（本仓无发布凭证、无发布步骤）。
-# 本 workflow 仅做发布前验证：validate + install + 向量完整性 + phpunit 全绿。
+# 打 tag 即发布：Packagist 经 GitHub webhook 自动同步 tag。
+# 本 workflow 先做发布前验证（validate + install + phpunit 全绿），再创建 GitHub Release 对象；
+# tag 含连字符（如 v0.4.0-rc.2）即预发布。
 on:
   push:
     tags: ['v*']
@@ -48,10 +49,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
+          PRERELEASE=()
+          case "$TAG" in *-*) PRERELEASE=(--prerelease) ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "release $TAG 已存在（幂等跳过）"
             exit 0
           fi
-          gh release create "$TAG" --verify-tag \
+          gh release create "$TAG" --verify-tag "${PRERELEASE[@]}" \
             --title "$TAG" \
             --notes "Tag 推送自动创建的 Release 对象（verify job 全绿后）。\n\n质量闭环与治理说明见 docs/wop-sdk-report-quality-gate.md；仓库首页徽章（github/v/release、packagist/v）依赖本对象与 Packagist 同步。"
