@@ -7,6 +7,7 @@ namespace Wop\Sdk\Transport;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Wop\Sdk\WopException;
+use Wop\Sdk\WopTransportException;
 
 /**
  * Guzzle peer 适配器（guzzlehttp/guzzle 为 suggest 依赖，不污染核心依赖面）。
@@ -36,7 +37,12 @@ final class GuzzleTransport implements TransportInterface
                 'stream' => true, // 流式响应体：限额在读取过程中生效
             ]);
         } catch (GuzzleException $e) {
-            throw new WopException('传输失败: ' . $e->getMessage(), 0, $e);
+            // ConnectException 仅表示连接阶段失败；其余（含 TooManyRedirects、RequestException）
+            // 一律 sent——重试可能造成非幂等 POST 重复提交（§7.3/K4）
+            $phase = $e instanceof \GuzzleHttp\Exception\ConnectException
+                ? WopTransportException::PHASE_CONNECT
+                : WopTransportException::PHASE_SENT;
+            throw new WopTransportException('传输失败: ' . $e->getMessage(), $phase, null, $e);
         }
 
         $responseHeaders = [];

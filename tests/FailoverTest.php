@@ -1,0 +1,207 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Wop\Sdk\Tests;
+
+use Wop\Sdk\Config\WopSdkConfig;
+use Wop\Sdk\Transport\TransportInterface;
+use Wop\Sdk\Transport\TransportResponse;
+use Wop\Sdk\WopClient;
+use Wop\Sdk\WopTransportException;
+
+/**
+ * Failover：候选集、仅 pre-send 重试、K22 耗尽消息（config-spec §7.3）。
+ */
+final class FailoverTest extends VectorCase
+{
+    private const PATH = '/v1/order';
+    private const PRIMARY = 'https://primary.example.com/gateway';
+    private const BACKUP1 = 'https://backup1.example.com/gateway';
+    private const BACKUP2 = 'https://backup2.example.com/gateway';
+
+    /**
+     * @param list<string> $backups
+     */
+    private static function client(
+        TransportInterface $transport,
+        array $backups = [self::BACKUP1, self::BACKUP2],
+        int $maxRetryCount = 3,
+    ): WopClient {
+        $keys = self::keys()['rsa3072'];
+
+        return WopClient::fromConfig(WopSdkConfig::builder()
+            ->appKey('app_10012481831')
+            ->suite('WOP-RSA3072-SHA256')
+            ->merchantPrivateKey($keys['privatePkcs8B64'])
+            ->platformPublicKey($keys['publicSpkiB64'])
+            ->serverRoot(self::PRIMARY)
+            ->backupServerRoots($backups)
+            ->httpClient(new \Wop\Sdk\Config\HttpClientSettings(10_000, 30_000, $maxRetryCount))
+            ->transport($transport)
+            ->build());
+    }
+
+    public function testSwitchesToBackupOnConnectFailure(): void
+    {
+        $transport = new ScriptedTransport([
+            new WopTransportException('connect refused', WopTransportException::PHASE_CONNECT),
+            'ok',
+        ]);
+
+        self::client($transport)->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame([
+            self::PRIMARY . self::PATH,
+            self::BACKUP1 . self::PATH,
+        ], $transport->urls);
+    }
+
+    public function testSwitchesThroughToThirdCandidate(): void
+    {
+        $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
+        $transport = new ScriptedTransport([$connect, $connect, 'ok']);
+
+        self::client($transport)->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame([
+            self::PRIMARY . self::PATH,
+            self::BACKUP1 . self::PATH,
+            self::BACKUP2 . self::PATH,
+        ], $transport->urls);
+    }
+
+    public function testSignedHeadersIdenticalAcrossCandidates(): void
+    {
+        $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
+        $transport = new ScriptedTransport([$connect, $connect, 'ok']);
+
+        self::client($transport)->execute('POST', self::PATH, '{"a":1}');
+
+        // 签名覆盖 path 而非 host：三台收到同一份签名头
+        self::assertCount(3, $transport->headerLines);
+        self::assertSame($transport->headerLines[0], $transport->headerLines[1]);
+        self::assertSame($transport->headerLines[1], $transport->headerLines[2]);
+    }
+
+    public function testSentPhaseFailureNotRetried(): void
+    {
+        $transport = new ScriptedTransport([
+            new WopTransportException('read timeout', WopTransportException::PHASE_SENT),
+            'ok',
+        ]);
+
+        try {
+            self::client($transport)->execute('POST', self::PATH, '{"a":1}');
+            self::fail('sent 阶段失败不应切换');
+        } catch (WopTransportException $e) {
+            self::assertSame(WopTransportException::PHASE_SENT, $e->phase);
+        }
+
+        self::assertSame([self::PRIMARY . self::PATH], $transport->urls);
+    }
+
+    public function testMaxRetryOneReportsLimitMessage(): void
+    {
+        $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
+        $transport = new ScriptedTransport([$connect]);
+
+        try {
+            self::client($transport, [self::BACKUP1, self::BACKUP2], 1)->execute('POST', self::PATH, '{"a":1}');
+            self::fail('应失败');
+        } catch (WopTransportException $e) {
+            self::assertSame('网关地址不可用（已尝试 2 个，已达重试上限 1）', $e->getMessage());
+        }
+
+        self::assertCount(2, $transport->urls);
+    }
+
+    public function testAllCandidatesExhaustedMessage(): void
+    {
+        $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
+        $transport = new ScriptedTransport([$connect]);
+
+        try {
+            self::client($transport, [self::BACKUP1, self::BACKUP2], 99)->execute('POST', self::PATH, '{"a":1}');
+            self::fail('应失败');
+        } catch (WopTransportException $e) {
+            self::assertSame('全部网关地址不可用（已尝试 3 个）', $e->getMessage());
+        }
+
+        self::assertCount(3, $transport->urls);
+    }
+
+    public function testExhaustedErrorKeepsPreviousCause(): void
+    {
+        $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
+        $transport = new ScriptedTransport([$connect]);
+
+        try {
+            self::client($transport, [self::BACKUP1], 99)->execute('POST', self::PATH, '{"a":1}');
+            self::fail('应失败');
+        } catch (WopTransportException $e) {
+            self::assertSame($connect, $e->getPrevious());
+        }
+    }
+
+    public function testDuplicateBackupsDeduplicated(): void
+    {
+        $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
+        $transport = new ScriptedTransport([$connect, 'ok']);
+
+        self::client($transport, [self::PRIMARY, self::BACKUP1, self::BACKUP1])
+            ->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame([
+            self::PRIMARY . self::PATH,
+            self::BACKUP1 . self::PATH,
+        ], $transport->urls);
+    }
+
+    public function testNoBackupKeepsSingleDelivery(): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+
+        self::client($transport, [])->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame([self::PRIMARY . self::PATH], $transport->urls);
+    }
+}
+
+/**
+ * 按脚本应答的传输桩：'ok' 返回 2xx，否则抛出给定异常；记录每次投递的目标 URL。
+ */
+final class ScriptedTransport implements TransportInterface
+{
+    /** @var list<string> */
+    public array $urls = [];
+
+    /** @var list<array<string, string>> */
+    public array $headerLines = [];
+
+    private int $index = 0;
+
+    /**
+     * @param list<string|WopTransportException> $script
+     */
+    public function __construct(private readonly array $script)
+    {
+    }
+
+    /**
+     * @param list<string> $headers
+     */
+    public function send(string $method, string $url, array $headers, string $body): TransportResponse
+    {
+        $this->urls[] = $url;
+        $this->headerLines[] = $headers;
+        $step = $this->script[min($this->index, count($this->script) - 1)] ?? 'ok';
+        $this->index++;
+
+        if ($step === 'ok') {
+            // 200 + 空头：入向验签失败但不抛（F6/I7），本测试只关心出向投递
+            return new TransportResponse(200, [], '');
+        }
+        throw $step;
+    }
+}
