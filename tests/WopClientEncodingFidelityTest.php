@@ -115,6 +115,15 @@ final class WopClientEncodingFidelityTest extends VectorCase
             (object) [new \DateTime('2026-12-15 09:00:00Z'), 'x'],
             '{"0":"2026-12-15 17:00:00","1":"x"}',
         ];
+        // O6.4 年份范围：换算到 +08:00 后的年份须在 0001–9999 内
+        yield '年份上边界：UTC 9999-12-31 15:59:59 换算后仍是 9999 年' => [
+            ['when' => new \DateTime('9999-12-31 15:59:59', new \DateTimeZone('UTC'))],
+            '{"when":"9999-12-31 23:59:59"}',
+        ];
+        yield '年份下边界：0001-01-01 00:00:00 +08:00' => [
+            ['when' => new \DateTimeImmutable('0001-01-01 00:00:00', $wall)],
+            '{"when":"0001-01-01 00:00:00"}',
+        ];
         yield '空 stdClass 输出 {}' => [['dto' => new \stdClass()], '{"dto":{}}'];
         // O6.5：一个属性都没有的对象是合法的空对象，编码成 {} 不丢数据
         yield '空匿名类输出 {}' => [['m' => new class {}], '{"m":{}}'];
@@ -174,6 +183,40 @@ final class WopClientEncodingFidelityTest extends VectorCase
         yield 'V12 +Inf' => [['x' => \INF], 'body JSON 编码失败: Inf and NaN cannot be JSON encoded'];
         yield 'V12 -Inf' => [['x' => -\INF], 'body JSON 编码失败: Inf and NaN cannot be JSON encoded'];
         yield 'V14 资源句柄' => [['h' => \fopen('php://memory', 'r')], 'body JSON 编码失败: Type is not supported'];
+        $wall = new \DateTimeZone('+08:00');
+        $utc = new \DateTimeZone('UTC');
+        yield '年份 0：DateTime' => [
+            ['when' => new \DateTime('0000-12-15 17:00:00', $wall)],
+            'body 日期时间换算到 +08:00 后年份 0 超出 0001–9999',
+        ];
+        yield '年份 0：DateTimeImmutable' => [
+            ['when' => new \DateTimeImmutable('0000-12-15 17:00:00', $wall)],
+            'body 日期时间换算到 +08:00 后年份 0 超出 0001–9999',
+        ];
+        yield '换算到 +08:00 后进入 10000 年：UTC 9999-12-31 20:00:00（DateTime）' => [
+            ['when' => new \DateTime('9999-12-31 20:00:00', $utc)],
+            'body 日期时间换算到 +08:00 后年份 10000 超出 0001–9999',
+        ];
+        yield '换算到 +08:00 后进入 10000 年：UTC 9999-12-31 20:00:00（DateTimeImmutable）' => [
+            ['when' => new \DateTimeImmutable('9999-12-31 20:00:00', $utc)],
+            'body 日期时间换算到 +08:00 后年份 10000 超出 0001–9999',
+        ];
+        yield '负年份：DateTime' => [
+            ['when' => (new \DateTime('17:00:00', $wall))->setDate(-1, 12, 15)],
+            'body 日期时间换算到 +08:00 后年份 -1 超出 0001–9999',
+        ];
+        yield '负年份：DateTimeImmutable' => [
+            ['when' => (new \DateTimeImmutable('17:00:00', $wall))->setDate(-1, 12, 15)],
+            'body 日期时间换算到 +08:00 后年份 -1 超出 0001–9999',
+        ];
+        yield '换算到 +08:00 后进入 0 年：0001-01-01 00:00:00+09:00（DateTime）' => [
+            ['when' => new \DateTime('0001-01-01 00:00:00+09:00')],
+            'body 日期时间换算到 +08:00 后年份 0 超出 0001–9999',
+        ];
+        yield '换算到 +08:00 后进入 0 年：0001-01-01 00:00:00+09:00（DateTimeImmutable）' => [
+            ['when' => new \DateTimeImmutable('0001-01-01 00:00:00+09:00')],
+            'body 日期时间换算到 +08:00 后年份 0 超出 0001–9999',
+        ];
     }
 
     #[DataProvider('wireVectors')]
