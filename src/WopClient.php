@@ -401,6 +401,7 @@ final class WopClient
     /**
      * 把 json_encode 无法忠实表示的值换成契约形态，换不了的抛配置类错误。
      * 返回 null 表示原值可原样编码（归一结果不会是 null）；子树无变化时不产生副本。
+     * JsonSerializable 例外：一律换成只回放结果的包装对象，json_encode 不再调用调用方的 jsonSerialize()。
      *
      * @param array<int, object> $path 当前递归路径上的对象（id → 对象），用于识别对象环
      */
@@ -426,8 +427,33 @@ final class WopClient
             return $copy;
         }
         if (\is_object($value)) {
-            // JsonSerializable 与枚举的 JSON 表示由调用方决定（jsonSerialize 返回值 / backing 值）
-            if ($value instanceof \JsonSerializable || $value instanceof \UnitEnum) {
+            // jsonSerialize() 的返回值是 body 值树的一部分：取一次、归一，换成只回放结果的包装对象
+            if ($value instanceof \JsonSerializable) {
+                // 返回值各计一层：不计时，每次返回新对象的 jsonSerialize() 会让归一无界递归
+                if ($depth >= self::MAX_BODY_DEPTH) {
+                    throw WopException::configuration('body 嵌套深度超过 ' . self::MAX_BODY_DEPTH . ' 层');
+                }
+                $id = \spl_object_id($value);
+                if (isset($path[$id])) {
+                    throw WopException::configuration('body 存在循环引用: ' . \get_class($value));
+                }
+                $path[$id] = $value;
+                $data = $value->jsonSerialize();
+                $normalized = self::normalizeForJson($data, $path, $depth + 1) ?? $data;
+                unset($path[$id]);
+                return new class($normalized) implements \JsonSerializable {
+                    /** @param mixed $value 归一后的 jsonSerialize() 返回值 */
+                    public function __construct(private mixed $value) {}
+
+                    /** 只回放保存的值，不调用任何调用方代码。 */
+                    public function jsonSerialize(): mixed
+                    {
+                        return $this->value;
+                    }
+                };
+            }
+            // 枚举的 JSON 表示由语言决定（backing 值）
+            if ($value instanceof \UnitEnum) {
                 return null;
             }
             if ($value instanceof \Closure) {
@@ -447,8 +473,11 @@ final class WopClient
                     $hidden = true;
                 }
             }
-            // 只有被过滤掉的属性才是丢数据；一个属性都没有的对象输出 {}
-            if ($hidden && $props === []) {
+            // 丢数据的是被丢掉的部分：被可见性过滤的属性，或没有可见属性的容器 / 生成器持有的内容
+            if (
+                $props === []
+                && ($hidden || $value instanceof \Generator || ($value instanceof \Countable && \count($value) > 0))
+            ) {
                 throw WopException::configuration(
                     'body 含无法编码为 JSON 的对象（无公开属性）: ' . \get_class($value)
                 );
