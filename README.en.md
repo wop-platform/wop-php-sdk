@@ -88,11 +88,27 @@ change from earlier versions, which silently downgraded to a plaintext request (
 |-------|----------|
 | `null` / `''` | No body: the digest header is absent (D2) |
 | `string` | Sent verbatim as UTF-8 wire bytes; never JSON-quoted |
-| `array` / `object` (incl. `JsonSerializable`) | Encoded to UTF-8 JSON via `json_encode(..., JSON_UNESCAPED_UNICODE \| JSON_UNESCAPED_SLASHES \| JSON_THROW_ON_ERROR)` |
+| `array` / `object` (incl. `JsonSerializable`) | Encoded to UTF-8 JSON (`JSON_UNESCAPED_UNICODE \| JSON_UNESCAPED_SLASHES`); Chinese characters and `/` stay unescaped |
 
-The digest and L2 encryption both cover the encoded bytes. Encoding failures (INF/NAN, non-serializable resources)
-throw `WopException` (configuration class) before signing and network IO. JSON bytes are not guaranteed
-identical across languages (field order and float formatting vary by encoder).
+**Encoding rules (wop-specs appendix O6)**:
+
+| Value | Wire form |
+|-------|----------|
+| `DateTimeInterface` (incl. subclasses) | `yyyy-MM-dd HH:mm:ss` on the +08:00 wall clock; a non-zero microsecond part appends `.SSS` (milliseconds, truncated), e.g. `2026-12-15 17:00:00.123` |
+| `int`, `float`, `string`, `bool`, `null`, arrays | Standard `json_encode` output; the SDK does not rewrite them |
+| `JsonSerializable` objects, backed enums | The `jsonSerialize()` return value / the backing value |
+| Public properties of any other object | JSON object; private / protected properties are not sent |
+
+The digest and L2 encryption both cover the encoded bytes.
+The following values have no faithful JSON representation and throw `WopException` (configuration class)
+before signing and network IO: `NAN` / `INF`, resources, closures, non-backed enums, circular references,
+nesting deeper than 512 levels, and any non-`stdClass` object without public properties
+(e.g. a DTO holding only private properties and getters) — switch such a DTO to public properties or implement `JsonSerializable`,
+and note that the `jsonSerialize()` return value is not normalized, so format date-times yourself.
+
+PHP has neither a decimal type nor a date-only type, and an integer literal beyond int64 becomes a float at the language level.
+Pass amounts, date-only values and big integers as strings; the SDK sends them verbatim.
+JSON bytes are not guaranteed identical across languages (field order and float formatting vary by encoder).
 
 ```php
 $client->execute('POST', '/gateway/order/create', ['amount' => 100, 'memo' => '中文']); // no json_encode needed
