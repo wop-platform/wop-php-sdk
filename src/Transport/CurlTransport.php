@@ -6,6 +6,7 @@ namespace Wop\Sdk\Transport;
 
 use Wop\Sdk\Config\HttpClientSettings;
 use Wop\Sdk\WopException;
+use Wop\Sdk\WopTransportException;
 
 /**
  * curl 扩展适配器（默认交付；ext-curl 为 suggest 依赖）。
@@ -77,10 +78,31 @@ final class CurlTransport implements TransportInterface
             throw new WopException('响应体超过 ' . self::MAX_RESPONSE_BYTES . ' 字节上限');
         }
         if ($raw === false) {
-            throw new WopException('传输失败: ' . $error);
+            $errno = \curl_errno($handle);
+            throw new WopTransportException(
+                '传输失败: ' . $error,
+                self::classifyErrno($errno),
+                $errno,
+            );
         }
 
         return new TransportResponse($statusCode, self::parseHeaders($rawHeader), \implode('', $bodyChunks));
+    }
+
+
+    /**
+     * cURL errno → 传输阶段（§7.3/K4）。
+     *
+     * 5 COULDNT_RESOLVE_PROXY / 6 COULDNT_RESOLVE_HOST / 7 COULDNT_CONNECT 属连接阶段；
+     * 28 OPERATION_TIMEDOUT 无法区分连接超时与读超时，按 sent 处理（fail-safe）；
+     * 其余（含 55/56 发送或接收失败）一律 sent，避免非幂等 POST 重复提交。
+     */
+    private static function classifyErrno(int $errno): string
+    {
+        return match ($errno) {
+            5, 6, 7 => WopTransportException::PHASE_CONNECT,
+            default => WopTransportException::PHASE_SENT,
+        };
     }
 
     /** @return array<string, string> */
