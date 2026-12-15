@@ -75,6 +75,21 @@ DEK 载荷 `AES-256-GCM$b64url(key)$b64url(iv)` 经 RSA-OAEP（**显式双 SHA-2
 L2 wire body 恒为 JSON 信封 `{"encrypted":"<base64url 密文>"}`（与网关 CryptoFilter 线上契约一致）；
 入向解密时提取 `encrypted` 字段（容忍未知字段），非法结构/缺字段按协议类错误明确拒绝。
 
+**body 三类输入（DTO 传参）**：`$body` 接受 `string | array | object | null`，SDK 在本地归一为 wire 字节后进入签名链路：
+
+| 输入 | 处理 |
+|------|------|
+| `null` / `''` | 无 body：digest 头缺席（D2） |
+| `string` | UTF-8 原文直接作为 wire body，绝不做 JSON 引号包裹 |
+| `array` / `object`（含 `JsonSerializable`） | 用 `json_encode(..., JSON_UNESCAPED_UNICODE \| JSON_UNESCAPED_SLASHES \| JSON_THROW_ON_ERROR)` 编码为 UTF-8 JSON |
+
+digest 与 L2 加密都覆盖编码后的字节。编码失败（INF/NAN、不可序列化资源）在签名与网络 IO 之前抛
+`WopException`（configuration 类）。跨语言 JSON 字节不保证一致（字段顺序、浮点格式因编码器而异）。
+
+```php
+$client->execute('POST', '/gateway/order/create', ['amount' => 100, 'memo' => '中文']); // 无需 json_encode
+```
+
 **回调验证**：`verifyCallback($headers, $body, $callbackUrl)` —— canonical URI 取回调 URL 的 path。
 
 ```php

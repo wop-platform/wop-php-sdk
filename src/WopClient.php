@@ -89,11 +89,13 @@ final class WopClient
 
     /**
      * 一站式调用：buildRequest → send → 非 2xx 拦截 → verifyResponse（§2）。
+     *
+     * @param string|array<array-key, mixed>|object|null $body 见 {@see self::buildRequest()}
      */
     public function execute(
         string $method,
         string $path,
-        ?string $body = null,
+        string|array|object|null $body = null,
         string $level = EncryptHeader::LEVEL_L0,
         ?string $requestId = null,
         ?string $subMchId = null,
@@ -118,7 +120,9 @@ final class WopClient
     /**
      * 构造已签名请求（可重放生成：同输入同输出，F9 随机量可注入）。
      *
-     * @param string|null $body        业务明文（GET 传 null → digest 头缺席，D2）
+     * @param string|array<array-key, mixed>|object|null $body 业务明文：null/'' = 无 body（digest 头缺席，D2）；
+     *        string 原样作为 wire body（绝不 JSON 引号包裹）；array/object（含 JsonSerializable）
+     *        编码为 UTF-8 JSON 后作为 wire body，编码失败即抛 configuration 类
      * @param string      $level       L0 | L2
      * @param int|null    $timestampMs 13 位毫秒时间戳（缺省当前时间，F9）
      * @param string|null $nonce       32 位随机串（缺省 CSPRNG 生成，F9）
@@ -135,7 +139,7 @@ final class WopClient
     public function buildRequest(
         string $method,
         string $path,
-        ?string $body = null,
+        string|array|object|null $body = null,
         string $level = EncryptHeader::LEVEL_L0,
         ?int $timestampMs = null,
         ?string $nonce = null,
@@ -144,6 +148,8 @@ final class WopClient
         ?string $subMchId = null,
     ): RequestDraft {
         EncryptHeader::validateLevel($level);
+        // 统一契约：body 归一为 wire 前明文，编码失败在签名与网络 IO 之前抛出
+        $payload = self::normalizeBody($body);
         // 附录 I/I2：requestId 构造即校验（fail-fast，不延迟到发送前）
         $resolvedRequestId = RequestId::resolve($requestId);
         // ISV D-13：子商户身份头构造即校验（fail-fast，与 requestId 同链）
@@ -163,20 +169,20 @@ final class WopClient
 
         // L2：信封加密（CSPRNG DEK + IV），wire body = {"encrypted":"<base64url(ciphertext||tag)>"}
         // （线上信封契约与网关 CryptoFilter 一致，L2 线上体恒为 JSON）
-        if ($isL2 && $body !== null) {
+        if ($isL2 && $payload !== null) {
             $dek = new DekPayload(
                 $this->config->suite->dekAlg,
                 $random(Aes256Gcm::KEY_BYTES),
                 $random(Aes256Gcm::IV_BYTES),
             );
-            $result = Aes256Gcm::encrypt($body, $dek->key, $dek->iv);
+            $result = Aes256Gcm::encrypt($payload, $dek->key, $dek->iv);
             $wireBody = EncryptedEnvelope::wrap(Base64Url::encode($result->cipherTag));
             $headers[self::HEADER_ENCRYPT] = EncryptHeader::build(
                 EncryptHeader::LEVEL_L2,
                 RsaOaep::wrap($dek->encode(), $this->config->peerPublicKey, $random(self::OAEP_SEED_BYTES))
             );
         } else {
-            $wireBody = $body ?? '';
+            $wireBody = $payload ?? '';
         }
 
         // D2：有 wire body 必产 digest 且必入 signedHeaders（I1）；无 body 缺席
@@ -360,6 +366,33 @@ final class WopClient
         return $plaintext === null
             ? VerifyResult::fail(self::REASON_DECRYPT_FAIL)
             : VerifyResult::ok($plaintext);
+    }
+
+    /**
+     * body 归一（统一契约三段）：null 与 '' → 无 body；string → 原文 wire 字节；
+     * array/object（JsonSerializable 由 json_encode 原生支持）→ UTF-8 JSON wire 字节。
+     *
+     * @param string|array<array-key, mixed>|object|null $body
+     * @return string|null null = 无 body
+     *
+     * @throws WopException configuration 类（JSON 编码失败：INF/NAN、不可序列化资源等）
+     */
+    private static function normalizeBody(string|array|object|null $body): ?string
+    {
+        if ($body === null || $body === '') {
+            return null;
+        }
+        if (\is_string($body)) {
+            return $body;
+        }
+        try {
+            return \json_encode(
+                $body,
+                \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR
+            );
+        } catch (\JsonException $e) {
+            throw WopException::configuration('body JSON 编码失败: ' . $e->getMessage(), $e);
+        }
     }
 
     /** @param array<string, string> $headers */
