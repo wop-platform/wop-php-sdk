@@ -92,13 +92,14 @@ L2 wire body 恒为 JSON 信封 `{"encrypted":"<base64url 密文>"}`（与网关
 | `DateTimeInterface`（含子类） | `yyyy-MM-dd HH:mm:ss`，+08:00 墙钟；微秒非零追加 `.SSS`（毫秒，截断），如 `2026-12-15 17:00:00.123` |
 | `int`、`float`、`string`、`bool`、`null`、数组 | `json_encode` 标准输出，SDK 不改写 |
 | `JsonSerializable` 对象、backed 枚举 | `jsonSerialize()` 的返回值 / backing 值 |
-| 其它对象的公开属性 | JSON 对象；private / protected 属性不上线 |
+| 其它对象的公开属性 | JSON 对象；private / protected 属性不上线；一个属性都没有的对象输出 `{}` |
 
 digest 与 L2 加密都覆盖编码后的字节。
 下列值没有忠实的 JSON 表示，在签名与网络 IO 之前抛 `WopException`（configuration 类）：
 `NAN` / `INF`、资源、闭包、纯枚举、循环引用、嵌套超过 512 层，
-以及没有任何公开属性的非 `stdClass` 对象（如只有 private 属性与 getter 的 DTO）——这类 DTO 改用公开属性或实现 `JsonSerializable`，
+以及有 private / protected 属性却没有任何公开属性的对象（如只有 private 属性与 getter 的 DTO）——这类 DTO 改用公开属性或实现 `JsonSerializable`，
 注意 `jsonSerialize()` 的返回值不经归一，日期时间要自行格式化。
+一个属性都没有的对象（含属性全是未初始化的 typed 属性、空 `ArrayObject` / `ArrayIterator`、空匿名类）按 O6.5 输出 `{}`，不报错。
 
 PHP 没有十进制类型与纯日期类型，超出 int64 的整数字面量在语言层会变成 float。
 金额、纯日期、大整数请以字符串传递，SDK 原样上线。
