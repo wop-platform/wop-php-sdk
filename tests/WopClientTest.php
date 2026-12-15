@@ -431,12 +431,12 @@ final class WopClientTest extends VectorCase
         $this->assertStringContainsString('在响应中缺失', (string) $result->reason, '协议类明确拒绝（10.2）');
     }
 
-    /** GET + L2（body null）：不产信封、不产 digest，等同 L0 空体。 */
-    public function testBuildRequestGetL2WithoutBodyDegradesToPlain(): void
+    /** GET + L2（body null）：构造即拒（附录 O5，不静默降级明文）。 */
+    public function testBuildRequestGetL2WithoutBodyRejects(): void
     {
-        $draft = $this->merchantClient->buildRequest('GET', self::PATH, null, 'L2', 1774340000000, 'nonce0000000000000000000000000');
-        $this->assertNull($draft->header('x-wop-encrypt'));
-        $this->assertNull($draft->header('x-wop-content-digest'));
+        $this->expectException(WopException::class);
+        $this->expectExceptionMessage('L2 加密需要非空 body');
+        $this->merchantClient->buildRequest('GET', self::PATH, null, 'L2', 1774340000000, 'nonce0000000000000000000000000');
     }
 
     /** 回调 URL 无 path → canonical path 取 "/"。 */

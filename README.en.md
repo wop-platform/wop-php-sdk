@@ -78,6 +78,25 @@ The L2 wire body is always the JSON envelope `{"encrypted":"<base64url ciphertex
 (matching the gateway CryptoFilter wire contract); on the inbound path the `encrypted`
 field is extracted (unknown fields tolerated) and malformed structures / missing fields
 are rejected as explicit protocol errors.
+**L2 requires a non-empty body**: when the body normalizes to none (`null` / `''`) the request is
+rejected at construction time with `WopException` (configuration class). This is a visible behavior
+change from earlier versions, which silently downgraded to a plaintext request (no envelope, no digest).
+
+**Body input types (DTO support)**: `$body` accepts `string | array | object | null`; the SDK normalizes it to wire bytes before signing:
+
+| Input | Handling |
+|-------|----------|
+| `null` / `''` | No body: the digest header is absent (D2) |
+| `string` | Sent verbatim as UTF-8 wire bytes; never JSON-quoted |
+| `array` / `object` (incl. `JsonSerializable`) | Encoded to UTF-8 JSON via `json_encode(..., JSON_UNESCAPED_UNICODE \| JSON_UNESCAPED_SLASHES \| JSON_THROW_ON_ERROR)` |
+
+The digest and L2 encryption both cover the encoded bytes. Encoding failures (INF/NAN, non-serializable resources)
+throw `WopException` (configuration class) before signing and network IO. JSON bytes are not guaranteed
+identical across languages (field order and float formatting vary by encoder).
+
+```php
+$client->execute('POST', '/gateway/order/create', ['amount' => 100, 'memo' => '中文']); // no json_encode needed
+```
 
 **Callback verification**: `verifyCallback($headers, $body, $callbackUrl)` — the canonical URI
 is the path of the callback URL.
