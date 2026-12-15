@@ -19,6 +19,7 @@ use Wop\Sdk\WopException;
 /**
  * 统一契约：body 三类输入（none / raw / value）。
  * null 与 '' → 无 body；string → 原文 wire 字节；array/object/JsonSerializable → UTF-8 JSON wire 字节。
+ * L2 必须携带非空 body（附录 O5）：归一为 none 时构造即拒。
  */
 final class WopClientDtoBodyTest extends VectorCase
 {
@@ -131,6 +132,76 @@ final class WopClientDtoBodyTest extends VectorCase
         $this->assertSame([], $transport->calls, '编码失败不得触网');
     }
 
+    /** 编码失败：不可序列化资源句柄（config 类错误，先于签名与网络 IO）。 */
+    public function testResourceEncodingFailureThrowsBeforeNetwork(): void
+    {
+        $handle = \fopen('php://memory', 'r');
+        $transport = new RecordingTransport();
+        $client = $this->clientWith($transport);
+        try {
+            $client->execute('POST', self::PATH, ['h' => $handle]);
+            $this->fail('资源句柄应抛 WopException');
+        } catch (WopException $e) {
+            $this->assertStringContainsString('JSON 编码失败', $e->getMessage());
+            $this->assertStringContainsString('not supported', $e->getMessage());
+        } finally {
+            \fclose($handle);
+        }
+        $this->assertSame([], $transport->calls, '编码失败不得触网');
+    }
+
+    /** 编码失败：非法 UTF-8 字节串（config 类错误，先于签名与网络 IO）。 */
+    public function testInvalidUtf8EncodingFailureThrowsBeforeNetwork(): void
+    {
+        $transport = new RecordingTransport();
+        $client = $this->clientWith($transport);
+        try {
+            $client->execute('POST', self::PATH, ['bad' => "\xB1\x31"]);
+            $this->fail('非法 UTF-8 应抛 WopException');
+        } catch (WopException $e) {
+            $this->assertStringContainsString('JSON 编码失败', $e->getMessage());
+            $this->assertStringContainsString('Malformed UTF-8', $e->getMessage());
+        }
+        $this->assertSame([], $transport->calls, '编码失败不得触网');
+    }
+
+    /** falsy 陷阱：[] 是合法 value body → wireBody 恰为 "[]"，digest 头存在并入签。 */
+    public function testEmptyArrayBodyEncodedAsJsonArrayLiteral(): void
+    {
+        $draft = $this->build([]);
+
+        $this->assertSame('[]', $draft->wireBody);
+        $this->assertSame('sha-256 ' . \hash('sha256', '[]'), $draft->header('x-wop-content-digest'));
+        $this->assertContains(
+            'x-wop-content-digest',
+            \Wop\Sdk\SignHeader::parse($draft->header('x-wop-sign'))->signedHeaders
+        );
+        $this->assertSame([], \json_decode($draft->wireBody, true));
+    }
+
+    /** L2 + none（null / ''）：构造即拒（附录 O5）。 */
+    public function testL2WithoutBodyRejects(): void
+    {
+        foreach ([null, ''] as $body) {
+            try {
+                $this->build($body, 'L2');
+                $this->fail('L2 无 body 应抛 WopException');
+            } catch (WopException $e) {
+                $this->assertSame('L2 加密需要非空 body', $e->getMessage());
+            }
+        }
+    }
+
+    /** L2 + []：空数组编码为 "[]" 非空，正常发信封。 */
+    public function testL2EmptyArrayBodyEncryptsJsonBytes(): void
+    {
+        $draft = $this->build([], 'L2');
+
+        $this->assertMatchesRegularExpression('/^\{"encrypted":"[A-Za-z0-9_-]+"\}$/', $draft->wireBody);
+        $this->assertSame('sha-256 ' . \hash('sha256', $draft->wireBody), $draft->header('x-wop-content-digest'));
+        $this->assertSame('[]', $this->decryptL2($draft));
+    }
+
     /** L2 + DTO：加密的是编码后字节，解出明文等于 JSON 字节。 */
     public function testL2EncryptsEncodedDtoBytes(): void
     {
@@ -139,15 +210,19 @@ final class WopClientDtoBodyTest extends VectorCase
 
         $this->assertNotSame($expected, $draft->wireBody, 'L2 wire body 必为密文载体');
         $this->assertSame('sha-256 ' . \hash('sha256', $draft->wireBody), $draft->header('x-wop-content-digest'));
+        $this->assertSame($expected, $this->decryptL2($draft));
+    }
 
-        $encrypt = EncryptHeader::parse($draft->header('x-wop-encrypt'));
+    /** 平台视角解 L2 信封（测试内同钥，等价平台私钥解包）。 */
+    private function decryptL2(\Wop\Sdk\RequestDraft $draft): string
+    {
+        $encrypt = EncryptHeader::parse($draft->header('x-wop-encrypt') ?? '');
         $dek = DekPayload::decode(RsaOaep::unwrap((string) $encrypt->dek, self::keys()['rsa3072']['privatePkcs8B64']));
-        $plaintext = Aes256Gcm::decrypt(
+        return Aes256Gcm::decrypt(
             Base64Url::decode(EncryptedEnvelope::extract($draft->wireBody)),
             $dek->iv,
             $dek->key
         );
-        $this->assertSame($expected, $plaintext);
     }
 
     /** execute 透传 DTO：传输层收到的 body 即编码后字节。 */

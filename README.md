@@ -74,6 +74,8 @@ DEK 载荷 `AES-256-GCM$b64url(key)$b64url(iv)` 经 RSA-OAEP（**显式双 SHA-2
 置于 `x-wop-encrypt: L2;dek=<b64url>`；digest 改为对**密文载体**字节计算（D2）。
 L2 wire body 恒为 JSON 信封 `{"encrypted":"<base64url 密文>"}`（与网关 CryptoFilter 线上契约一致）；
 入向解密时提取 `encrypted` 字段（容忍未知字段），非法结构/缺字段按协议类错误明确拒绝。
+**L2 需要非空 body**：body 归一为 none（`null` / `''`）时构造即抛 `WopException`（configuration 类）。
+相对旧版这是可见行为变更——旧版会静默降级为明文请求（无信封头、无 digest）。
 
 **body 三类输入（DTO 传参）**：`$body` 接受 `string | array | object | null`，SDK 在本地归一为 wire 字节后进入签名链路：
 

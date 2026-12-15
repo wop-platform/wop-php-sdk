@@ -78,6 +78,9 @@ The L2 wire body is always the JSON envelope `{"encrypted":"<base64url ciphertex
 (matching the gateway CryptoFilter wire contract); on the inbound path the `encrypted`
 field is extracted (unknown fields tolerated) and malformed structures / missing fields
 are rejected as explicit protocol errors.
+**L2 requires a non-empty body**: when the body normalizes to none (`null` / `''`) the request is
+rejected at construction time with `WopException` (configuration class). This is a visible behavior
+change from earlier versions, which silently downgraded to a plaintext request (no envelope, no digest).
 
 **Body input types (DTO support)**: `$body` accepts `string | array | object | null`; the SDK normalizes it to wire bytes before signing:
 

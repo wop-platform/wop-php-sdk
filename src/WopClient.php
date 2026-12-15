@@ -123,7 +123,7 @@ final class WopClient
      * @param string|array<array-key, mixed>|object|null $body 业务明文：null/'' = 无 body（digest 头缺席，D2）；
      *        string 原样作为 wire body（绝不 JSON 引号包裹）；array/object（含 JsonSerializable）
      *        编码为 UTF-8 JSON 后作为 wire body，编码失败即抛 configuration 类
-     * @param string      $level       L0 | L2
+     * @param string      $level       L0 | L2（L2 需要非空 body，none 构造即拒，附录 O5）
      * @param int|null    $timestampMs 13 位毫秒时间戳（缺省当前时间，F9）
      * @param string|null $nonce       32 位随机串（缺省 CSPRNG 生成，F9）
      * @param \Closure(int): string|null $random 确定性随机源（联调用；生产禁用——IV 复用即 I4 违规）。
@@ -155,6 +155,10 @@ final class WopClient
         // ISV D-13：子商户身份头构造即校验（fail-fast，与 requestId 同链）
         $resolvedSubMchId = SubMchId::resolve($subMchId);
         $isL2 = \strcasecmp($level, EncryptHeader::LEVEL_L2) === 0;
+        // 附录 O5：L2 请求必须携带非空 body；无 body 构造即拒（不静默降级明文、不加密空明文）
+        if ($isL2 && $payload === null) {
+            throw WopException::configuration('L2 加密需要非空 body');
+        }
         $random ??= static fn (int $length): string => \random_bytes($length);
 
         $headers = [
@@ -169,7 +173,7 @@ final class WopClient
 
         // L2：信封加密（CSPRNG DEK + IV），wire body = {"encrypted":"<base64url(ciphertext||tag)>"}
         // （线上信封契约与网关 CryptoFilter 一致，L2 线上体恒为 JSON）
-        if ($isL2 && $payload !== null) {
+        if ($isL2) {
             $dek = new DekPayload(
                 $this->config->suite->dekAlg,
                 $random(Aes256Gcm::KEY_BYTES),
