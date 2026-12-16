@@ -154,10 +154,11 @@ vendor/bin/phpunit                  # 139 项断言全绿（含黄金向量套�
 ## 破坏性变更与预留字段
 
 - `httpClient.maxRetryCount` 与 `backupServerRoots` 已生效：候选集 = `[serverRoot] ++ backupServerRoots`（去重保序），
-  尝试上限 `1 + min(maxRetryCount, 候选数 - 1)`；仅连接阶段失败切下一台（cURL errno 5/6/7 与 Guzzle handlerContext errno 5/6/7），
+  尝试上限 `1 + min(maxRetryCount, 候选数 - 1)`；仅连接阶段失败切下一台（cURL errno 5/6/7；Guzzle `ConnectException`
+  按 handler 感知判定——携带 errno 凭 errno 精判，无 errno（StreamHandler 路径）按 PSR-18 契约即建连失败），
   读超时与任何 HTTP 状态码不重试；
 - **连接超时不切**：cURL errno 28（`OPERATION_TIMEDOUT`）对连接与读两阶段同码，无法区分，按 K4 fail-safe 处理；
-  Guzzle 7.x 自身把 28/52 也归 connectionErrors 抛 `ConnectException`，SDK 凭 errno 精判——读超时不会被误当连接失败重试；
+  Guzzle CurlHandler 把 28/52 也归 connectionErrors 抛 `ConnectException`，SDK 凭 errno 精判——读超时不会被误当连接失败重试；
 - 未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛。
 
 ## 依赖说明

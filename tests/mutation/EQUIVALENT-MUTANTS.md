@@ -50,8 +50,8 @@
 | 30 | `Transport/GuzzleTransport.php:26` | int-zero | `// guzzlehttp/guzzle 为 s` | TODO: 传输层超时/缓冲常量族——owner 复核（配置面非协议核心，可论证非等价并补测试） |
 | 31 | `Transport/GuzzleTransport.php:40` | str-empty | `'headers' => self::toAss` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
 | 32 | `Transport/GuzzleTransport.php:40` | bool-flip | `'headers' => self::toAss` | TODO: 传输层超时/缓冲常量族——owner 复核（配置面非协议核心，可论证非等价并补测试） |
-| 33 | `Transport/GuzzleTransport.php:59` | str-empty | `$responseHeaders = [];` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
-| 34 | `Transport/GuzzleTransport.php:90` | int-plus1 | `$pos = \strpos($line, ':` | TODO: 传输层超时/缓冲常量族——owner 复核（配置面非协议核心，可论证非等价并补测试） |
+| 33 | `Transport/GuzzleTransport.php:68` | str-empty | `$responseHeaders = [];` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
+| 34 | `Transport/GuzzleTransport.php:99` | int-plus1 | `$pos = \strpos($line, ':` | TODO: 传输层超时/缓冲常量族——owner 复核（配置面非协议核心，可论证非等价并补测试） |
 | 35 | `WopClient.php:382` | str-empty | `'响应套件 ' . $s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
 | 36 | `WopClient.php:382` | str-empty | `'响应套件 ' . $s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
 | 37 | `WopClient.php:394` | bool-flip | `if (!\in_array(self:` | TODO: owner 复核论证 |

@@ -19,7 +19,7 @@ use Wop\Sdk\WopTransportException;
  * spec:Q1 — HTTP 适配层：curl 扩展适配器 + Guzzle peer 适配器。
  * 对 php -S 内置 echo 服务做真实 roundtrip。
  */
-final class TransportTest extends TestCase
+final class TransportTest extends VectorCase
 {
     private static string $baseUrl;
     private static ?object $serverProc = null;
@@ -123,24 +123,46 @@ PHP
 
     public function testGuzzleTransportExposesGuzzleError(): void
     {
-        // 真实路径契约：默认 Client 因 stream=true 全量走 StreamHandler
-        // （Utils::addStreamHandler → Proxy::wrapStreaming），其 ConnectException
-        // 不携带 errno → 按 K4 fail-safe 归 sent（不切换、不重试，故障方向安全）。
-        // curl handler 的 errno 契约由 MockHandler 用例钉住。
+        // 真实路径（默认 Client 因 stream=true 走 StreamHandler）：拒连的 ConnectException
+        // 不携带 errno——其抛点全在建连阶段（fopen 失败/DNS 失败，读阶段走 RequestException
+        // /psr7 异常），按 PSR-18 契约判 connect，§7.3 Failover 据此切备用
         $transport = new GuzzleTransport();
 
         try {
             $transport->send('GET', 'http://127.0.0.1:1/nope', [], '');
             $this->fail('拒连应上抛');
         } catch (WopTransportException $e) {
-            $this->assertSame(WopTransportException::PHASE_SENT, $e->phase);
+            $this->assertSame(WopTransportException::PHASE_CONNECT, $e->phase);
             $this->assertNull($e->errno);
             $this->assertStringContainsString('传输失败', $e->getMessage());
             $this->assertInstanceOf(ConnectException::class, $e->getPrevious());
         }
     }
 
-    // ==================== 传输阶段判定（§7.3/K4）：凭 errno，不按类名 ====================
+    public function testDefaultGuzzleClientSwitchesToBackupOnRealConnectRefusal(): void
+    {
+        // §7.3 端到端：默认 client（stream=true → StreamHandler）主网关真实拒连必须切备用
+        $keys = self::keys()['rsa3072'];
+        $recorder = new SwitchProbeTransport(new GuzzleTransport());
+        $client = new \Wop\Sdk\WopClient(
+            new \Wop\Sdk\WopConfig('app_10012481831', 'WOP-RSA3072-SHA256', $keys['privatePkcs8B64'], $keys['publicSpkiB64']),
+            $recorder,
+            'http://127.0.0.1:1',
+            ['http://' . self::$baseUrl],
+            3,
+        );
+
+        // 备用命中 echo 服务（200）：入向验签失败但不抛（F6/I7），本测试只看出向投递路径
+        $client->execute('POST', '/gateway/echo', '{"a":1}');
+
+        self::assertSame(
+            ['http://127.0.0.1:1/gateway/echo', 'http://' . self::$baseUrl . '/gateway/echo'],
+            $recorder->urls,
+            '主网关拒连必须切到备用网关（StreamHandler 无 errno ConnectException → connect）'
+        );
+    }
+
+    // ==================== 传输阶段判定（§7.3/K4）：handler 感知 ====================
 
     /** @return iterable<string, array{int, string}> */
     public static function errnoPhaseProvider(): iterable
@@ -178,11 +200,29 @@ PHP
         }
     }
 
-    public function testGuzzleExceptionWithoutErrnoDefaultsToSent(): void
+    public function testGuzzleConnectExceptionWithoutErrnoIsConnectStage(): void
     {
-        // MockHandler / StreamHandler 类场景：handlerContext 无 errno → 一律 sent（fail-safe）
+        // PSR-18 契约：ConnectException 即「连接未建立」。StreamHandler 路径不携带 errno
+        // 且只在建连阶段抛它（读阶段走 RequestException/psr7 异常）——无 errno 判 connect，
+        // §7.3 Failover 据此切换；fail-safe 不受损（读阶段不会伪装成 ConnectException）
         $transport = $this->guzzleThrowing(
             new ConnectException('no ctx', new Request('POST', 'https://gw.example.com/x'))
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_CONNECT, $e->phase);
+            $this->assertNull($e->errno);
+        }
+    }
+
+    public function testGuzzleRequestExceptionWithoutErrnoDefaultsToSent(): void
+    {
+        // 非连接异常无 errno（如 TooManyRedirects/读阶段失败）→ sent（fail-safe）
+        $transport = $this->guzzleThrowing(
+            new RequestException('no ctx', new Request('POST', 'https://gw.example.com/x'))
         );
 
         try {
@@ -329,3 +369,27 @@ PHP
         $this->assertFalse((new \Wop\Sdk\Transport\TransportResponse(300, [], ''))->isSuccess());
     }
 }
+
+/**
+ * 记录投递目标的透传桩：包裹真实传输，验证 Failover 的真实切换路径（§7.3）。
+ * 与 WopClientDtoBodyTest 的 RecordingTransport（断言线上字节的离线桩）分工不同。
+ */
+final class SwitchProbeTransport implements TransportInterface
+{
+    /** @var list<string> */
+    public array $urls = [];
+
+    public function __construct(private readonly TransportInterface $inner)
+    {
+    }
+
+    /**
+     * @param list<string> $headers
+     */
+    public function send(string $method, string $url, array $headers, string $body): \Wop\Sdk\Transport\TransportResponse
+    {
+        $this->urls[] = $url;
+        return $this->inner->send($method, $url, $headers, $body);
+    }
+}
+
