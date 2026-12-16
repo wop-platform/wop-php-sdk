@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use Wop\Sdk\Config\HttpClientSettings;
 use Wop\Sdk\Config\WopSdkConfig;
+use Wop\Sdk\Transport\CurlTransport;
 use Wop\Sdk\Transport\TransportInterface;
 use Wop\Sdk\Transport\TransportResponse;
 use Wop\Sdk\WopClient;
+use Wop\Sdk\WopGatewayResponseException;
 use Wop\Sdk\WopTransportException;
 
 /**
@@ -249,6 +252,57 @@ final class FailoverTest extends VectorCase
 
         self::assertSame([self::PRIMARY . self::PATH], $transport->urls);
     }
+
+    public function testHttpErrorWithBackupDoesNotSwitch(): void
+    {
+        // HTTP 状态码不可重试（§7.3）：即使配了备用网关，500 也不切换、原样上抛
+        $transport = new ScriptedTransport([new TransportResponse(500, [], 'boom')]);
+
+        try {
+            self::client($transport)->execute('POST', self::PATH, '{"a":1}');
+            self::fail('HTTP 500 应上抛');
+        } catch (WopGatewayResponseException $e) {
+            self::assertSame(500, $e->statusCode);
+        }
+
+        self::assertSame([self::PRIMARY . self::PATH], $transport->urls);
+    }
+
+    public function testCurlErrno28ReadTimeoutDoesNotSwitch(): void
+    {
+        // 黑洞监听器：内核完成 TCP 握手但永不应答 → curl 读超时 errno 28（两阶段同码）。
+        // K4 fail-safe：主备均为黑洞时若错误地切换，第二次投递也超时并被包装成 K22 消息；
+        // 正确行为是原始 errno 28 异常直接上抛（不发生第二次投递）
+        $holes = [];
+        $roots = [];
+        for ($i = 0; $i < 2; $i++) {
+            $srv = \stream_socket_server('tcp://127.0.0.1:0', $errNo, $errStr);
+            self::assertNotFalse($srv, (string) $errStr);
+            $holes[] = $srv;
+            $roots[] = 'http://' . \stream_socket_get_name($srv, false);
+        }
+
+        try {
+            $keys = self::keys()['rsa3072'];
+            $client = new WopClient(
+                new \Wop\Sdk\WopConfig('app_10012481831', 'WOP-RSA3072-SHA256', $keys['privatePkcs8B64'], $keys['publicSpkiB64']),
+                new CurlTransport(new HttpClientSettings(1_000, 300, 3)),
+                $roots[0],
+                [$roots[1]],
+                3,
+            );
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('errno 28 应上抛');
+        } catch (WopTransportException $e) {
+            self::assertSame(28, $e->errno, '读超时 errno 28 原样上抛');
+            self::assertSame(WopTransportException::PHASE_SENT, $e->phase);
+            self::assertStringNotContainsString('网关地址不可用', $e->getMessage(), '读超时不得触发 Failover（K4）');
+        } finally {
+            foreach ($holes as $hole) {
+                \fclose($hole);
+            }
+        }
+    }
 }
 
 /**
@@ -265,7 +319,7 @@ final class ScriptedTransport implements TransportInterface
     private int $index = 0;
 
     /**
-     * @param list<string|WopTransportException> $script
+     * @param list<string|WopTransportException|TransportResponse> $script
      */
     public function __construct(private readonly array $script)
     {
@@ -284,6 +338,9 @@ final class ScriptedTransport implements TransportInterface
         if ($step === 'ok') {
             // 200 + 空头：入向验签失败但不抛（F6/I7），本测试只关心出向投递
             return new TransportResponse(200, [], '');
+        }
+        if ($step instanceof TransportResponse) {
+            return $step;
         }
         throw $step;
     }

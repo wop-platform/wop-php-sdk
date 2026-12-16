@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Request;
 use PHPUnit\Framework\TestCase;
 use Wop\Sdk\Transport\CurlTransport;
 use Wop\Sdk\Transport\GuzzleTransport;
 use Wop\Sdk\Transport\TransportInterface;
+use Wop\Sdk\WopTransportException;
 
 /**
  * spec:Q1 — HTTP 适配层：curl 扩展适配器 + Guzzle peer 适配器。
@@ -121,6 +127,82 @@ PHP
         $this->expectException(\Wop\Sdk\WopException::class);
         $this->expectExceptionMessage('传输失败');
         $transport->send('GET', 'http://127.0.0.1:1/nope', [], '');
+    }
+
+    // ==================== 传输阶段判定（§7.3/K4）：凭 errno，不按类名 ====================
+
+    /** @return iterable<string, array{int, string}> */
+    public static function errnoPhaseProvider(): iterable
+    {
+        yield 'errno 5 代理解析失败' => [5, WopTransportException::PHASE_CONNECT];
+        yield 'errno 6 主机解析失败' => [6, WopTransportException::PHASE_CONNECT];
+        yield 'errno 7 连接失败' => [7, WopTransportException::PHASE_CONNECT];
+        yield 'errno 28 连接/读超时同码' => [28, WopTransportException::PHASE_SENT];
+        yield 'errno 35 SSL 错误（Guzzle 归连接，K4 fail-safe 不切）' => [35, WopTransportException::PHASE_SENT];
+        yield 'errno 52 空响应' => [52, WopTransportException::PHASE_SENT];
+        yield '未知 errno' => [99999, WopTransportException::PHASE_SENT];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('errnoPhaseProvider')]
+    public function testErrnoPhaseMatrix(int $errno, string $phase): void
+    {
+        $this->assertSame($phase, WopTransportException::phaseFromErrno($errno));
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('errnoPhaseProvider')]
+    public function testGuzzleConnectExceptionClassifiedByHandlerContextErrno(int $errno, string $phase): void
+    {
+        // Guzzle 7.x 把 28/52 也归 connectionErrors 抛 ConnectException——按类名判会把
+        // 读超时当连接失败重试（非幂等 POST 重复提交）；SDK 须凭 errno 纠正
+        $transport = $this->guzzleThrowing(
+            new ConnectException('cURLError', new Request('POST', 'https://gw.example.com/x'), null, ['errno' => $errno])
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('ConnectException 应转为 WopTransportException 上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame($phase, $e->phase);
+            $this->assertSame($errno, $e->errno);
+        }
+    }
+
+    public function testGuzzleExceptionWithoutErrnoDefaultsToSent(): void
+    {
+        // MockHandler / StreamHandler 类场景：handlerContext 无 errno → 一律 sent（fail-safe）
+        $transport = $this->guzzleThrowing(
+            new ConnectException('no ctx', new Request('POST', 'https://gw.example.com/x'))
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_SENT, $e->phase);
+            $this->assertNull($e->errno);
+        }
+    }
+
+    public function testGuzzleRequestExceptionWithConnectErrnoClassifiedByErrno(): void
+    {
+        // 不按类名判定：携带连接类 errno 的 RequestException 同样凭 errno 归 connect
+        // （如 errno 5 代理解析失败——Guzzle 自身表未收录，抛的是 RequestException）
+        $transport = $this->guzzleThrowing(
+            new RequestException('cURLError', new Request('POST', 'https://gw.example.com/x'), null, null, ['errno' => 5])
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_CONNECT, $e->phase);
+            $this->assertSame(5, $e->errno);
+        }
+    }
+
+    private function guzzleThrowing(\Throwable $e): GuzzleTransport
+    {
+        return new GuzzleTransport(new Client(['handler' => new MockHandler([$e])]));
     }
 
     /** Q1 适配器语义：非 2xx 状态原样返回（http_errors=false），不得转为传输异常。 */
