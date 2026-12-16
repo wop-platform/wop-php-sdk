@@ -4,16 +4,22 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Request;
 use PHPUnit\Framework\TestCase;
 use Wop\Sdk\Transport\CurlTransport;
 use Wop\Sdk\Transport\GuzzleTransport;
 use Wop\Sdk\Transport\TransportInterface;
+use Wop\Sdk\WopTransportException;
 
 /**
  * spec:Q1 — HTTP 适配层：curl 扩展适配器 + Guzzle peer 适配器。
  * 对 php -S 内置 echo 服务做真实 roundtrip。
  */
-final class TransportTest extends TestCase
+final class TransportTest extends VectorCase
 {
     private static string $baseUrl;
     private static ?object $serverProc = null;
@@ -117,10 +123,137 @@ PHP
 
     public function testGuzzleTransportExposesGuzzleError(): void
     {
+        // 真实路径（默认 Client 因 stream=true 走 StreamHandler）：拒连的 ConnectException
+        // 不携带 errno——其抛点全在建连阶段（fopen 失败/DNS 失败，读阶段走 RequestException
+        // /psr7 异常），按 PSR-18 契约判 connect，§7.3 Failover 据此切备用
         $transport = new GuzzleTransport();
-        $this->expectException(\Wop\Sdk\WopException::class);
-        $this->expectExceptionMessage('传输失败');
-        $transport->send('GET', 'http://127.0.0.1:1/nope', [], '');
+
+        try {
+            $transport->send('GET', 'http://127.0.0.1:1/nope', [], '');
+            $this->fail('拒连应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_CONNECT, $e->phase);
+            $this->assertNull($e->errno);
+            $this->assertStringContainsString('传输失败', $e->getMessage());
+            $this->assertInstanceOf(ConnectException::class, $e->getPrevious());
+        }
+    }
+
+    public function testDefaultGuzzleClientSwitchesToBackupOnRealConnectRefusal(): void
+    {
+        // §7.3 端到端：默认 client（stream=true → StreamHandler）主网关真实拒连必须切备用
+        $keys = self::keys()['rsa3072'];
+        $recorder = new SwitchProbeTransport(new GuzzleTransport());
+        $client = new \Wop\Sdk\WopClient(
+            new \Wop\Sdk\WopConfig('app_10012481831', 'WOP-RSA3072-SHA256', $keys['privatePkcs8B64'], $keys['publicSpkiB64']),
+            $recorder,
+            'http://127.0.0.1:1',
+            ['http://' . self::$baseUrl],
+            3,
+        );
+
+        // 备用命中 echo 服务（200）：入向验签失败但不抛（F6/I7），本测试只看出向投递路径
+        $client->execute('POST', '/gateway/echo', '{"a":1}');
+
+        self::assertSame(
+            ['http://127.0.0.1:1/gateway/echo', 'http://' . self::$baseUrl . '/gateway/echo'],
+            $recorder->urls,
+            '主网关拒连必须切到备用网关（StreamHandler 无 errno ConnectException → connect）'
+        );
+    }
+
+    // ==================== 传输阶段判定（§7.3/K4）：handler 感知 ====================
+
+    /** @return iterable<string, array{int, string}> */
+    public static function errnoPhaseProvider(): iterable
+    {
+        yield 'errno 5 代理解析失败' => [5, WopTransportException::PHASE_CONNECT];
+        yield 'errno 6 主机解析失败' => [6, WopTransportException::PHASE_CONNECT];
+        yield 'errno 7 连接失败' => [7, WopTransportException::PHASE_CONNECT];
+        yield 'errno 28 连接/读超时同码' => [28, WopTransportException::PHASE_SENT];
+        yield 'errno 35 SSL 错误（Guzzle 归连接，K4 fail-safe 不切）' => [35, WopTransportException::PHASE_SENT];
+        yield 'errno 52 空响应' => [52, WopTransportException::PHASE_SENT];
+        yield '未知 errno' => [99999, WopTransportException::PHASE_SENT];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('errnoPhaseProvider')]
+    public function testErrnoPhaseMatrix(int $errno, string $phase): void
+    {
+        $this->assertSame($phase, WopTransportException::phaseFromErrno($errno));
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('errnoPhaseProvider')]
+    public function testGuzzleConnectExceptionClassifiedByHandlerContextErrno(int $errno, string $phase): void
+    {
+        // Guzzle 7.x 把 28/52 也归 connectionErrors 抛 ConnectException——按类名判会把
+        // 读超时当连接失败重试（非幂等 POST 重复提交）；SDK 须凭 errno 纠正
+        $transport = $this->guzzleThrowing(
+            new ConnectException('cURLError', new Request('POST', 'https://gw.example.com/x'), null, ['errno' => $errno])
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('ConnectException 应转为 WopTransportException 上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame($phase, $e->phase);
+            $this->assertSame($errno, $e->errno);
+        }
+    }
+
+    public function testGuzzleConnectExceptionWithoutErrnoIsConnectStage(): void
+    {
+        // PSR-18 契约：ConnectException 即「连接未建立」。StreamHandler 路径不携带 errno
+        // 且只在建连阶段抛它（读阶段走 RequestException/psr7 异常）——无 errno 判 connect，
+        // §7.3 Failover 据此切换；fail-safe 不受损（读阶段不会伪装成 ConnectException）
+        $transport = $this->guzzleThrowing(
+            new ConnectException('no ctx', new Request('POST', 'https://gw.example.com/x'))
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_CONNECT, $e->phase);
+            $this->assertNull($e->errno);
+        }
+    }
+
+    public function testGuzzleRequestExceptionWithoutErrnoDefaultsToSent(): void
+    {
+        // 非连接异常无 errno（如 TooManyRedirects/读阶段失败）→ sent（fail-safe）
+        $transport = $this->guzzleThrowing(
+            new RequestException('no ctx', new Request('POST', 'https://gw.example.com/x'))
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_SENT, $e->phase);
+            $this->assertNull($e->errno);
+        }
+    }
+
+    public function testGuzzleRequestExceptionWithConnectErrnoClassifiedByErrno(): void
+    {
+        // 不按类名判定：携带连接类 errno 的 RequestException 同样凭 errno 归 connect
+        // （如 errno 5 代理解析失败——Guzzle 自身表未收录，抛的是 RequestException）
+        $transport = $this->guzzleThrowing(
+            new RequestException('cURLError', new Request('POST', 'https://gw.example.com/x'), null, null, ['errno' => 5])
+        );
+
+        try {
+            $transport->send('POST', 'https://gw.example.com/x', [], '');
+            $this->fail('应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_CONNECT, $e->phase);
+            $this->assertSame(5, $e->errno);
+        }
+    }
+
+    private function guzzleThrowing(\Throwable $e): GuzzleTransport
+    {
+        return new GuzzleTransport(new Client(['handler' => new MockHandler([$e])]));
     }
 
     /** Q1 适配器语义：非 2xx 状态原样返回（http_errors=false），不得转为传输异常。 */
@@ -236,3 +369,27 @@ PHP
         $this->assertFalse((new \Wop\Sdk\Transport\TransportResponse(300, [], ''))->isSuccess());
     }
 }
+
+/**
+ * 记录投递目标的透传桩：包裹真实传输，验证 Failover 的真实切换路径（§7.3）。
+ * 与 WopClientDtoBodyTest 的 RecordingTransport（断言线上字节的离线桩）分工不同。
+ */
+final class SwitchProbeTransport implements TransportInterface
+{
+    /** @var list<string> */
+    public array $urls = [];
+
+    public function __construct(private readonly TransportInterface $inner)
+    {
+    }
+
+    /**
+     * @param list<string> $headers
+     */
+    public function send(string $method, string $url, array $headers, string $body): \Wop\Sdk\Transport\TransportResponse
+    {
+        $this->urls[] = $url;
+        return $this->inner->send($method, $url, $headers, $body);
+    }
+}
+

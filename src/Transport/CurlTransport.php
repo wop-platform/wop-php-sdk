@@ -6,6 +6,7 @@ namespace Wop\Sdk\Transport;
 
 use Wop\Sdk\Config\HttpClientSettings;
 use Wop\Sdk\WopException;
+use Wop\Sdk\WopTransportException;
 
 /**
  * curl 扩展适配器（默认交付；ext-curl 为 suggest 依赖）。
@@ -53,6 +54,8 @@ final class CurlTransport implements TransportInterface
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_CONNECTTIMEOUT_MS => $this->connectTimeoutMs(),
             CURLOPT_TIMEOUT_MS => $this->readTimeoutMs(),
+            // §7.4.1：不跟随重定向——3xx 按非 2xx 处理，跟随会改写已签名语义
+            CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_BUFFERSIZE => self::READ_CHUNK,
             CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$rawHeader): int {
                 $rawHeader .= $line;
@@ -77,7 +80,12 @@ final class CurlTransport implements TransportInterface
             throw new WopException('响应体超过 ' . self::MAX_RESPONSE_BYTES . ' 字节上限');
         }
         if ($raw === false) {
-            throw new WopException('传输失败: ' . $error);
+            $errno = \curl_errno($handle);
+            throw new WopTransportException(
+                '传输失败: ' . $error,
+                WopTransportException::phaseFromErrno($errno),
+                $errno,
+            );
         }
 
         return new TransportResponse($statusCode, self::parseHeaders($rawHeader), \implode('', $bodyChunks));

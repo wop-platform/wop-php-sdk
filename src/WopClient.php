@@ -9,6 +9,7 @@ use Wop\Sdk\Config\WopSdkConfig;
 use Wop\Sdk\Config\WopConfigLoader;
 use Wop\Sdk\Transport\TransportFactory;
 use Wop\Sdk\Transport\TransportInterface;
+use Wop\Sdk\Transport\TransportResponse;
 
 /**
  * WOP 商户客户端：协议核心入口。
@@ -51,12 +52,23 @@ final class WopClient
      */
     public static ?\Closure $outboundLogger = null;
 
-    /** 以不可变配置装配客户端（securityReq 已在 WopConfig 构造期固化为 Suite）。 */
+    /**
+     * 以不可变配置装配客户端（securityReq 已在 WopConfig 构造期固化为 Suite）。
+     *
+     * @param list<string> $backupServerRoots Failover 备用网关（有序，§7.3）
+     * @param int          $maxRetryCount     跨网关重试上限；0 = 不切换
+     */
     public function __construct(
         private readonly WopConfig $config,
         private readonly ?TransportInterface $transport = null,
         private readonly ?string $serverRoot = null,
+        private readonly array $backupServerRoots = [],
+        private readonly int $maxRetryCount = 0,
     ) {
+        if ($this->maxRetryCount < 0) {
+            // 负值让 $maxAttempts ≤ 0：一次请求都不发，构造期即拒
+            throw WopException::configuration('maxRetryCount 须非负');
+        }
     }
 
     /** 惰性加载默认客户端：loadDefault → 传输发现 → 构造（§5 K15）。 */
@@ -81,7 +93,13 @@ final class WopClient
             $sdkConfig->platformPublicKey,
             expiredSeconds: $sdkConfig->expiredSeconds,
         );
-        return new self($protocolConfig, $transport, $sdkConfig->serverRoot);
+        return new self(
+            $protocolConfig,
+            $transport,
+            $sdkConfig->serverRoot,
+            $sdkConfig->backupServerRoots,
+            $sdkConfig->httpClient->maxRetryCount,
+        );
     }
 
     /** 丢弃默认实例；轮换须先 {@see WopConfigLoader::clearCache()}（§5 K26）。 */
@@ -108,16 +126,110 @@ final class WopClient
         }
         ConfigValidator::validateApiPath($path);
         $draft = $this->buildRequest($method, $path, $body, $level, null, null, null, $requestId, $subMchId);
-        $url = ConfigValidator::joinUrl($this->serverRoot, $path);
         $headerLines = [];
         foreach ($draft->headers as $name => $value) {
             $headerLines[] = $name . ': ' . $value;
         }
-        $response = $this->transport->send($draft->method, $url, $headerLines, $draft->wireBody);
+        $response = $this->sendWithFailover($draft, $headerLines);
         if (!$response->isSuccess()) {
             throw new WopGatewayResponseException($response->statusCode, $response->body);
         }
         return $this->verifyResponse($response->headers, $response->body, $draft->path, $draft->method);
+    }
+
+    /**
+     * 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
+     *
+     * 签名覆盖的是 path 而非 host，故同一份 draft 可投递到任意候选网关，
+     * 重试不改变签名语义。读超时（请求体已发出）、HTTP 状态码、协议类错误
+     * 一律不重试——非幂等 POST 重复提交风险。
+     *
+     * @param list<string> $headerLines 已格式化的头行（签名头在各候选间完全一致）
+     */
+    private function sendWithFailover(RequestDraft $draft, array $headerLines): TransportResponse
+    {
+        \assert($this->transport !== null && $this->serverRoot !== null);
+        $candidates = self::failoverCandidates($this->serverRoot, $this->backupServerRoots);
+        // 未配备用网关：单次投递并显式下发主候选地址；底层异常原样上抛（不产生 K22 消息）
+        if (\count($candidates) <= 1) {
+            $url = ConfigValidator::joinUrl($candidates[0] ?? $this->serverRoot, $draft->path);
+            return $this->transport->send($draft->method, $url, $headerLines, $draft->wireBody);
+        }
+        $maxAttempts = 1 + \min($this->maxRetryCount, \max(0, \count($candidates) - 1));
+        $last = null;
+        $attempted = 0;
+        foreach ($candidates as $root) {
+            if ($attempted >= $maxAttempts) {
+                break;
+            }
+            $attempted++;
+            try {
+                $url = ConfigValidator::joinUrl($root, $draft->path);
+                return $this->transport->send($draft->method, $url, $headerLines, $draft->wireBody);
+            } catch (WopTransportException $e) {
+                if ($e->phase !== WopTransportException::PHASE_CONNECT) {
+                    throw $e;
+                }
+                $last = $e;
+            }
+        }
+        throw new WopTransportException(
+            self::exhaustedMessage($attempted, \count($candidates), $this->maxRetryCount),
+            WopTransportException::PHASE_CONNECT,
+            null,
+            $last,
+        );
+    }
+
+    /**
+     * 网关根地址归一：redirect 到配置层同口径（host 小写、去默认端口、去尾斜杠）。
+     * 解析失败（直接构造绕过校验）时退回仅去尾斜杠。
+     */
+    private static function normalizeGatewayRoot(string $root): string
+    {
+        $trimmed = \rtrim(\trim($root), '/');
+        if ($trimmed === '') {
+            return '';
+        }
+        try {
+            $normalized = ConfigValidator::validateGatewayUrl($trimmed, 'serverRoot');
+        } catch (WopException) {
+            return $trimmed;
+        }
+        // 显式默认端口与省略等价（https://gw:443/x ≡ https://gw/x）
+        return \preg_replace('#^https://([^/]+):443(/|$)#', 'https://$1$2', $normalized) ?? $normalized;
+    }
+
+    /**
+     * 候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。
+     *
+     * @param list<string> $backups
+     * @return list<string>
+     */
+    private static function failoverCandidates(string $primary, array $backups): array
+    {
+        $out = [];
+        $seen = [];
+        // 与配置层 validateGatewayUrl 同口径归一（host 小写、去默认端口、去尾斜杠）：
+        // 直接构造 WopClient 不经该层，同一台网关的两种写法会各占一次重试预算
+        foreach ([$primary, ...$backups] as $raw) {
+            $root = self::normalizeGatewayRoot((string) $raw);
+            if ($root === '' || isset($seen[$root])) {
+                continue;
+            }
+            $seen[$root] = true;
+            $out[] = $root;
+        }
+        return $out;
+    }
+
+    /** K22：耗尽消息区分「全部候选已尝试」与「达重试上限」。 */
+    private static function exhaustedMessage(int $attempted, int $candidateCount, int $maxRetry): string
+    {
+        if ($attempted < $candidateCount) {
+            return '网关地址不可用（已尝试 ' . $attempted . ' 个，已达重试上限 ' . $maxRetry . '）';
+        }
+        return '全部网关地址不可用（已尝试 ' . $attempted . ' 个）';
     }
 
     /**
