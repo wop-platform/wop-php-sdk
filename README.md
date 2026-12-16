@@ -83,10 +83,32 @@ L2 wire body 恒为 JSON 信封 `{"encrypted":"<base64url 密文>"}`（与网关
 |------|------|
 | `null` / `''` | 无 body：digest 头缺席（D2） |
 | `string` | UTF-8 原文直接作为 wire body，绝不做 JSON 引号包裹 |
-| `array` / `object`（含 `JsonSerializable`） | 用 `json_encode(..., JSON_UNESCAPED_UNICODE \| JSON_UNESCAPED_SLASHES \| JSON_THROW_ON_ERROR)` 编码为 UTF-8 JSON |
+| `array` / `object`（含 `JsonSerializable`） | 编码为 UTF-8 JSON（`JSON_UNESCAPED_UNICODE \| JSON_UNESCAPED_SLASHES`），不转义中文与 `/` |
 
-digest 与 L2 加密都覆盖编码后的字节。编码失败（INF/NAN、不可序列化资源）在签名与网络 IO 之前抛
-`WopException`（configuration 类）。跨语言 JSON 字节不保证一致（字段顺序、浮点格式因编码器而异）。
+**编码规则（wop-specs 附录 O6）**：
+
+| 值 | 线上形态 |
+|------|------|
+| `DateTimeInterface`（含子类） | `yyyy-MM-dd HH:mm:ss`，+08:00 墙钟；微秒非零追加 `.SSS`（毫秒，截断），如 `2026-12-15 17:00:00.123`；换算后年份须在 `0001–9999` 内 |
+| `int`、`float`、`string`、`bool`、`null`、数组 | `json_encode` 标准输出，SDK 不改写 |
+| `JsonSerializable` 对象、backed 枚举 | `jsonSerialize()` 的返回值（按同一规则归一）/ backing 值 |
+| 其它对象的公开属性 | JSON 对象；private / protected 属性不上线；一个属性都没有的对象输出 `{}` |
+
+digest 与 L2 加密都覆盖编码后的字节。
+下列值没有忠实的 JSON 表示，在签名与网络 IO 之前抛 `WopException`（configuration 类）：
+`NAN` / `INF`、资源、闭包、纯枚举、循环引用、嵌套超过 512 层、日期时间换算到 +08:00 后年份不在 `0001–9999` 内（如年份 0、负年份或 UTC `9999-12-31 20:00:00`），
+以及有 private / protected 属性却没有任何公开属性的对象（如只有 private 属性与 getter 的 DTO），
+以及没有任何公开属性却持有内容的容器（非空 `SplStack`、`SplObjectStorage`、`WeakMap`，或任何 `Generator`）。
+只有 private 属性的 DTO 改用公开属性或实现 `JsonSerializable`，容器改用数组；空容器照常输出 `{}`。
+`jsonSerialize()` 每个出现位置只调用一次，它抛出的异常原样抛出。
+一个属性都没有的对象（含属性全是未初始化的 typed 属性、空 `ArrayObject` / `ArrayIterator`、空匿名类、空 `SplStack` / `WeakMap`）按 O6.5 输出 `{}`，不报错。
+
+PHP 没有十进制类型与纯日期类型，超出 int64 的整数字面量在语言层会变成 float。
+金额、纯日期、大整数请以字符串传递，SDK 原样上线。
+PHP 也没有不带时区的日期时间类型：`new DateTime('2026-12-15 17:00:00')` 附着 `date.timezone`，SDK 按带时区的值换算到 `+08:00`；要墙钟原样输出就显式传 `+08:00` 时区。
+顶层 `string` body 原样直发，不做 UTF-8 校验；非法 UTF-8 只在 value 编码内报错。
+加载 Xdebug 且 develop 模式开启时，递归归一受 `xdebug.max_nesting_level` 限制，实际可编码深度低于 512 层；SDK 不读取也不改写调试器配置。
+跨语言 JSON 字节不保证一致（字段顺序、浮点格式因编码器而异）。
 
 ```php
 $client->execute('POST', '/gateway/order/create', ['amount' => 100, 'memo' => '中文']); // 无需 json_encode

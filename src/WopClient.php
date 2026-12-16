@@ -40,6 +40,9 @@ final class WopClient
 
     private const OAEP_SEED_BYTES = 32;
 
+    /** 与 json_encode 自身的栈深上限一致；预走查据此截断引用环，不陷入无限递归。 */
+    private const MAX_BODY_DEPTH = 512;
+
     private static ?self $defaultClient = null;
 
     /**
@@ -122,7 +125,8 @@ final class WopClient
      *
      * @param string|array<array-key, mixed>|object|null $body 业务明文：null/'' = 无 body（digest 头缺席，D2）；
      *        string 原样作为 wire body（绝不 JSON 引号包裹）；array/object（含 JsonSerializable）
-     *        编码为 UTF-8 JSON 后作为 wire body，编码失败即抛 configuration 类
+     *        编码为 UTF-8 JSON 后作为 wire body：DateTimeInterface 换算为 +08:00 墙钟（附录 O6.4），
+     *        无忠实 JSON 表示的值即抛 configuration 类
      * @param string      $level       L0 | L2（L2 需要非空 body，none 构造即拒，附录 O5）
      * @param int|null    $timestampMs 13 位毫秒时间戳（缺省当前时间，F9）
      * @param string|null $nonce       32 位随机串（缺省 CSPRNG 生成，F9）
@@ -370,6 +374,10 @@ final class WopClient
             : VerifyResult::ok($plaintext);
     }
 
+    /**
+     * value body 先归一再编码（附录 O6.4/O6.5）：json_encode 会把 DateTime 编成变形对象，
+     * 把无公开属性的对象静默编成 {}。
+     */
     private static function normalizeBody(string|array|object|null $body): ?string
     {
         if ($body === null || $body === '') {
@@ -378,6 +386,8 @@ final class WopClient
         if (\is_string($body)) {
             return $body;
         }
+        $path = [];
+        $body = self::normalizeForJson($body, $path, 0) ?? $body;
         try {
             return \json_encode(
                 $body,
@@ -386,6 +396,114 @@ final class WopClient
         } catch (\JsonException $e) {
             throw WopException::configuration('body JSON 编码失败: ' . $e->getMessage(), $e);
         }
+    }
+
+    /**
+     * 把 json_encode 无法忠实表示的值换成契约形态，换不了的抛配置类错误。
+     * 返回 null 表示原值可原样编码（归一结果不会是 null）；子树无变化时不产生副本。
+     * JsonSerializable 例外：一律换成只回放结果的包装对象，json_encode 不再调用调用方的 jsonSerialize()。
+     *
+     * @param array<int, object> $path 当前递归路径上的对象（id → 对象），用于识别对象环
+     */
+    private static function normalizeForJson(mixed $value, array &$path, int $depth): mixed
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return self::formatWallClock($value);
+        }
+        if (\is_array($value)) {
+            if ($depth >= self::MAX_BODY_DEPTH) {
+                throw WopException::configuration('body 嵌套深度超过 ' . self::MAX_BODY_DEPTH . ' 层');
+            }
+            $copy = null;
+            foreach ($value as $key => $item) {
+                $item = self::normalizeForJson($item, $path, $depth + 1);
+                if ($item === null) {
+                    continue;
+                }
+                // 元素可能是指向调用方变量的引用：换成无引用副本后再写，改动不外泄
+                $copy ??= \array_map(static fn ($v) => $v, $value);
+                $copy[$key] = $item;
+            }
+            return $copy;
+        }
+        if (\is_object($value)) {
+            // jsonSerialize() 的返回值是 body 值树的一部分：取一次、归一，换成只回放结果的包装对象
+            if ($value instanceof \JsonSerializable) {
+                // 返回 JsonSerializable 时各计一层：不计时，每次返回新对象的 jsonSerialize() 会让归一无界递归
+                if ($depth >= self::MAX_BODY_DEPTH) {
+                    throw WopException::configuration('body 嵌套深度超过 ' . self::MAX_BODY_DEPTH . ' 层');
+                }
+                $id = \spl_object_id($value);
+                if (isset($path[$id])) {
+                    throw WopException::configuration('body 存在循环引用: ' . \get_class($value));
+                }
+                $path[$id] = $value;
+                $data = $value->jsonSerialize();
+                // 返回容器沿用当前层，与普通对象属性表同口径；只有返回 JsonSerializable 才多占一层
+                $nextDepth = $data instanceof \JsonSerializable ? $depth + 1 : $depth;
+                $normalized = self::normalizeForJson($data, $path, $nextDepth) ?? $data;
+                unset($path[$id]);
+                return new class($normalized) implements \JsonSerializable {
+                    /** @param mixed $value 归一后的 jsonSerialize() 返回值 */
+                    public function __construct(private mixed $value) {}
+
+                    /** 只回放保存的值，不调用任何调用方代码。 */
+                    public function jsonSerialize(): mixed
+                    {
+                        return $this->value;
+                    }
+                };
+            }
+            // 枚举的 JSON 表示由语言决定（backing 值）
+            if ($value instanceof \UnitEnum) {
+                return null;
+            }
+            if ($value instanceof \Closure) {
+                throw WopException::configuration('body 含无法编码为 JSON 的闭包');
+            }
+            $id = \spl_object_id($value);
+            if (isset($path[$id])) {
+                throw WopException::configuration('body 存在循环引用: ' . \get_class($value));
+            }
+            $props = [];
+            $hidden = false;
+            foreach ((array) $value as $key => $item) {
+                // "\0" 前缀键是 private/protected 属性，json_encode 同样不输出
+                if (\is_int($key) || !\str_starts_with($key, "\0")) {
+                    $props[$key] = $item;
+                } else {
+                    $hidden = true;
+                }
+            }
+            // 丢数据的是被丢掉的部分：被可见性过滤的属性，或没有可见属性的容器 / 生成器持有的内容
+            if (
+                $props === []
+                && ($hidden || $value instanceof \Generator || ($value instanceof \Countable && \count($value) > 0))
+            ) {
+                throw WopException::configuration(
+                    'body 含无法编码为 JSON 的对象（无公开属性）: ' . \get_class($value)
+                );
+            }
+            $path[$id] = $value;
+            // 属性表不是一层嵌套：沿用 $depth，深度上限由数组分支把关
+            $props = self::normalizeForJson($props, $path, $depth);
+            unset($path[$id]);
+            return $props === null ? $value : (object) $props;
+        }
+        return null;
+    }
+
+    /** 日期时间换成 +08:00 墙钟（年份须在 0001–9999）：微秒全零不带小数，否则追加毫秒三位（截断）。 */
+    private static function formatWallClock(\DateTimeInterface $value): string
+    {
+        $wall = \DateTime::createFromInterface($value)->setTimezone(new \DateTimeZone('+08:00'));
+        // format('Y') 对负年份返回带符号串（如 "-0001"），先转 int 再比范围
+        $year = (int) $wall->format('Y');
+        if ($year < 1 || $year > 9999) {
+            throw WopException::configuration('body 日期时间换算到 +08:00 后年份 ' . $year . ' 超出 0001–9999');
+        }
+        [$second, $micro] = \explode(',', $wall->format('Y-m-d H:i:s,u'));
+        return $micro === '000000' ? $second : $second . '.' . \substr($micro, 0, 3);
     }
 
     /** @param array<string, string> $headers */
