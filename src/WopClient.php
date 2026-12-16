@@ -150,7 +150,7 @@ final class WopClient
     {
         \assert($this->transport !== null && $this->serverRoot !== null);
         $candidates = self::failoverCandidates($this->serverRoot, $this->backupServerRoots);
-        // 未配备用网关：不接管地址，直接走单次投递（零行为变化）
+        // 未配备用网关：单次投递并显式下发主候选地址；底层异常原样上抛（不产生 K22 消息）
         if (\count($candidates) <= 1) {
             $url = ConfigValidator::joinUrl($candidates[0] ?? $this->serverRoot, $draft->path);
             return $this->transport->send($draft->method, $url, $headerLines, $draft->wireBody);
