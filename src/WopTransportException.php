@@ -31,4 +31,19 @@ class WopTransportException extends WopException
     ) {
         parent::__construct($message, 0, $previous);
     }
+
+    /**
+     * cURL errno → 传输阶段（§7.3/K4），Curl/Guzzle 两适配器共用同一张表。
+     *
+     * 5 COULDNT_RESOLVE_PROXY / 6 COULDNT_RESOLVE_HOST / 7 COULDNT_CONNECT 属连接阶段；
+     * 28 OPERATION_TIMEDOUT 对连接与读两阶段同码、52 GOT_NOTHING 空响应，其余一律 sent
+     * （fail-safe：宁可不切，不冒非幂等 POST 重复提交风险）。
+     */
+    public static function phaseFromErrno(int $errno): string
+    {
+        return match ($errno) {
+            5, 6, 7 => self::PHASE_CONNECT,
+            default => self::PHASE_SENT,
+        };
+    }
 }

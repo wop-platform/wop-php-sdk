@@ -44,12 +44,16 @@ final class GuzzleTransport implements TransportInterface
                 'allow_redirects' => false,
             ]);
         } catch (GuzzleException $e) {
-            // ConnectException 仅表示连接阶段失败；其余（含 TooManyRedirects、RequestException）
-            // 一律 sent——重试可能造成非幂等 POST 重复提交（§7.3/K4）
-            $phase = $e instanceof \GuzzleHttp\Exception\ConnectException
-                ? WopTransportException::PHASE_CONNECT
-                : WopTransportException::PHASE_SENT;
-            throw new WopTransportException('传输失败: ' . $e->getMessage(), $phase, null, $e);
+            // §7.3/K4：凭 handlerContext errno 精判，不按类名——Guzzle 7.x 自身把
+            // 28/52 也归 connectionErrors 抛 ConnectException，按类判会把读超时当连接失败重试
+            $ctx = $e instanceof \GuzzleHttp\Exception\ConnectException
+                || $e instanceof \GuzzleHttp\Exception\RequestException
+                ? $e->getHandlerContext() : [];
+            $errno = \is_int($ctx['errno'] ?? null) ? $ctx['errno'] : null;
+            $phase = $errno === null
+                ? WopTransportException::PHASE_SENT
+                : WopTransportException::phaseFromErrno($errno);
+            throw new WopTransportException('传输失败: ' . $e->getMessage(), $phase, $errno, $e);
         }
 
         $responseHeaders = [];
