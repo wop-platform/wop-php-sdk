@@ -192,10 +192,12 @@ final class WopClient
             return '';
         }
         try {
-            return ConfigValidator::validateGatewayUrl($trimmed, 'serverRoot');
+            $normalized = ConfigValidator::validateGatewayUrl($trimmed, 'serverRoot');
         } catch (WopException) {
             return $trimmed;
         }
+        // 显式默认端口与省略等价（https://gw:443/x ≡ https://gw/x）
+        return \preg_replace('#^https://([^/]+):443(/|$)#', 'https://$1$2', $normalized) ?? $normalized;
     }
 
     /**
