@@ -153,9 +153,11 @@ vendor/bin/phpunit                  # 139 项断言全绿（含黄金向量套�
 
 ## 破坏性变更与预留字段
 
-- `httpClient.maxRetryCount` 与 `backupServerRoots` 当前为**预留字段**（P2）：配置层会校验并接受，
-  但本版（0.1.0）**不产生任何自动重试 / 备根切换行为**——请求失败即上抛，`serverRoot` 是唯一生效的网关地址；
-- 后续版本启用这些字段时不视为破坏性变更（现有配置文件结构无需改动），行为以变更日志公告为准。
+- `httpClient.maxRetryCount` 与 `backupServerRoots` 已生效：候选集 = `[serverRoot] ++ backupServerRoots`（去重保序），
+  尝试上限 `1 + min(maxRetryCount, 候选数 - 1)`；仅连接阶段失败切下一台（cURL errno 5/6/7 与 Guzzle `ConnectException`），
+  读超时与任何 HTTP 状态码不重试；
+- **连接超时不切**：cURL errno 28（`OPERATION_TIMEDOUT`）对连接与读两阶段同码，无法区分，按 K4 fail-safe 处理；
+- 未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛。
 
 ## 依赖说明
 

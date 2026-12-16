@@ -148,7 +148,7 @@ final class WopClient
         $candidates = self::failoverCandidates($this->serverRoot, $this->backupServerRoots);
         // 未配备用网关：不接管地址，直接走单次投递（零行为变化）
         if (\count($candidates) <= 1) {
-            $url = ConfigValidator::joinUrl($this->serverRoot, $draft->path);
+            $url = ConfigValidator::joinUrl($candidates[0], $draft->path);
             return $this->transport->send($draft->method, $url, $headerLines, $draft->wireBody);
         }
         $maxAttempts = 1 + \min($this->maxRetryCount, \max(0, \count($candidates) - 1));
@@ -187,7 +187,10 @@ final class WopClient
     {
         $out = [];
         $seen = [];
-        foreach ([$primary, ...$backups] as $root) {
+        // 先剔尾斜杠再比对：配置层会归一，但直接构造 WopClient 不经该层，
+        // https://gw/gw/ 与 https://gw/gw 会被当成两个候选
+        foreach ([$primary, ...$backups] as $raw) {
+            $root = \rtrim((string) $raw, '/');
             if ($root === '' || isset($seen[$root])) {
                 continue;
             }

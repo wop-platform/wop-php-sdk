@@ -116,6 +116,24 @@ final class FailoverTest extends VectorCase
         self::assertCount(2, $transport->urls);
     }
 
+    public function testMaxRetryZeroDoesNotSwitch(): void
+    {
+        // maxRetryCount=0 → 只试主网关；仍有未尝试候选，故报上限档而非「全部已尝试」
+        $transport = new ScriptedTransport([
+            new WopTransportException('refused', WopTransportException::PHASE_CONNECT),
+        ]);
+
+        try {
+            self::client($transport, [self::BACKUP1, self::BACKUP2], 0)
+                ->execute('POST', self::PATH, '{"a":1}');
+            self::fail('应失败');
+        } catch (WopTransportException $e) {
+            self::assertSame('网关地址不可用（已尝试 1 个，已达重试上限 0）', $e->getMessage());
+        }
+
+        self::assertCount(1, $transport->urls);
+    }
+
     public function testAllCandidatesExhaustedMessage(): void
     {
         $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
@@ -156,6 +174,34 @@ final class FailoverTest extends VectorCase
             self::PRIMARY . self::PATH,
             self::BACKUP1 . self::PATH,
         ], $transport->urls);
+    }
+
+    public function testTrailingSlashDeduped(): void
+    {
+        // 主网关带尾斜杠、备用同地址不带 → 归一后只剩一个候选，不发生 Failover
+        $transport = new ScriptedTransport([
+            new WopTransportException('refused', WopTransportException::PHASE_CONNECT),
+        ]);
+        $keys = self::keys()['rsa3072'];
+        $client = WopClient::fromConfig(WopSdkConfig::builder()
+            ->appKey('app_10012481831')
+            ->suite('WOP-RSA3072-SHA256')
+            ->merchantPrivateKey($keys['privatePkcs8B64'])
+            ->platformPublicKey($keys['publicSpkiB64'])
+            ->serverRoot(self::PRIMARY . '/')
+            ->backupServerRoots([self::PRIMARY])
+            ->transport($transport)
+            ->build());
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('应失败');
+        } catch (WopTransportException $e) {
+            // 单候选：底层异常原样上抛，不包装成 K22 消息
+            self::assertStringNotContainsString('网关地址不可用', $e->getMessage());
+        }
+
+        self::assertCount(1, $transport->urls, '同一台网关不应被重复投递');
     }
 
     public function testNoBackupKeepsSingleDelivery(): void
