@@ -123,10 +123,21 @@ PHP
 
     public function testGuzzleTransportExposesGuzzleError(): void
     {
+        // 真实路径契约：默认 Client 因 stream=true 全量走 StreamHandler
+        // （Utils::addStreamHandler → Proxy::wrapStreaming），其 ConnectException
+        // 不携带 errno → 按 K4 fail-safe 归 sent（不切换、不重试，故障方向安全）。
+        // curl handler 的 errno 契约由 MockHandler 用例钉住。
         $transport = new GuzzleTransport();
-        $this->expectException(\Wop\Sdk\WopException::class);
-        $this->expectExceptionMessage('传输失败');
-        $transport->send('GET', 'http://127.0.0.1:1/nope', [], '');
+
+        try {
+            $transport->send('GET', 'http://127.0.0.1:1/nope', [], '');
+            $this->fail('拒连应上抛');
+        } catch (WopTransportException $e) {
+            $this->assertSame(WopTransportException::PHASE_SENT, $e->phase);
+            $this->assertNull($e->errno);
+            $this->assertStringContainsString('传输失败', $e->getMessage());
+            $this->assertInstanceOf(ConnectException::class, $e->getPrevious());
+        }
     }
 
     // ==================== 传输阶段判定（§7.3/K4）：凭 errno，不按类名 ====================
