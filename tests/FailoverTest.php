@@ -206,11 +206,12 @@ final class FailoverTest extends VectorCase
 
     public function testEquivalentGatewayFormsDeduped(): void
     {
-        // 显式默认端口 + host 大小写不同 → 同一台网关，不得各占一次重试预算
+        // 显式 host 大写 + 显式默认端口 → 与主网关同址，归一后不得再占一个候选；
+        // 真正的备用仍须被尝试
         $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
         $transport = new ScriptedTransport([$connect, 'ok']);
 
-        self::client($transport, ['https://PRIMARY.example.com:443/gateway'])
+        self::client($transport, ['https://PRIMARY.example.com:443/gateway', self::BACKUP1])
             ->execute('POST', self::PATH, '{"a":1}');
 
         self::assertSame([
