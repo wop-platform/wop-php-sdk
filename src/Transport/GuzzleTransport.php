@@ -24,7 +24,12 @@ final class GuzzleTransport implements TransportInterface
     public function __construct(?Client $client = null)
     {
         // guzzlehttp/guzzle 为 suggest/peer 依赖，缺失时 autoload 自然报错（README 注明）
-        $this->client = $client ?? new Client(['http_errors' => false, 'timeout' => 30]);
+        // allow_redirects=false（§7.4.1）：跟随重定向会改写已签名语义
+        $this->client = $client ?? new Client([
+            'http_errors' => false,
+            'timeout' => 30,
+            'allow_redirects' => false,
+        ]);
     }
 
     /** 执行传输（实现 TransportInterface）；传输失败/响应体超限抛 WopException。 */
@@ -35,6 +40,8 @@ final class GuzzleTransport implements TransportInterface
                 'headers' => self::toAssoc($headers),
                 'body' => $body,
                 'stream' => true, // 流式响应体：限额在读取过程中生效
+                // 注入的 Client 可能已开跟随重定向，此处逐请求关闭（§7.4.1）
+                'allow_redirects' => false,
             ]);
         } catch (GuzzleException $e) {
             // ConnectException 仅表示连接阶段失败；其余（含 TooManyRedirects、RequestException）

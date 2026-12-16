@@ -204,6 +204,42 @@ final class FailoverTest extends VectorCase
         self::assertCount(1, $transport->urls, '同一台网关不应被重复投递');
     }
 
+    public function testEquivalentGatewayFormsDeduped(): void
+    {
+        // 显式默认端口 + host 大小写不同 → 同一台网关，不得各占一次重试预算
+        $connect = new WopTransportException('refused', WopTransportException::PHASE_CONNECT);
+        $transport = new ScriptedTransport([$connect, 'ok']);
+
+        self::client($transport, ['https://PRIMARY.example.com:443/gateway'])
+            ->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame([
+            self::PRIMARY . self::PATH,
+            self::BACKUP1 . self::PATH,
+        ], $transport->urls);
+    }
+
+    public function testNegativeMaxRetryCountRejected(): void
+    {
+        // 直接构造绕过 builder 校验时，负值会让一次请求都不发：构造期即拒
+        $keys = self::keys()['rsa3072'];
+
+        $this->expectException(\Wop\Sdk\WopException::class);
+        $this->expectExceptionMessage('maxRetryCount 须非负');
+        new WopClient(
+            new \Wop\Sdk\WopConfig(
+                'app_10012481831',
+                'WOP-RSA3072-SHA256',
+                $keys['privatePkcs8B64'],
+                $keys['publicSpkiB64'],
+            ),
+            new ScriptedTransport(['ok']),
+            self::PRIMARY,
+            [self::BACKUP1],
+            -1,
+        );
+    }
+
     public function testNoBackupKeepsSingleDelivery(): void
     {
         $transport = new ScriptedTransport(['ok']);

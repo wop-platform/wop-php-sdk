@@ -54,6 +54,8 @@ final class CurlTransport implements TransportInterface
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_CONNECTTIMEOUT_MS => $this->connectTimeoutMs(),
             CURLOPT_TIMEOUT_MS => $this->readTimeoutMs(),
+            // §7.4.1：不跟随重定向——3xx 按非 2xx 处理，跟随会改写已签名语义
+            CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_BUFFERSIZE => self::READ_CHUNK,
             CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$rawHeader): int {
                 $rawHeader .= $line;

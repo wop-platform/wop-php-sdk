@@ -65,6 +65,10 @@ final class WopClient
         private readonly array $backupServerRoots = [],
         private readonly int $maxRetryCount = 0,
     ) {
+        if ($this->maxRetryCount < 0) {
+            // 负值让 $maxAttempts ≤ 0：一次请求都不发，构造期即拒
+            throw WopException::configuration('maxRetryCount 须非负');
+        }
     }
 
     /** 惰性加载默认客户端：loadDefault → 传输发现 → 构造（§5 K15）。 */
@@ -148,7 +152,7 @@ final class WopClient
         $candidates = self::failoverCandidates($this->serverRoot, $this->backupServerRoots);
         // 未配备用网关：不接管地址，直接走单次投递（零行为变化）
         if (\count($candidates) <= 1) {
-            $url = ConfigValidator::joinUrl($candidates[0], $draft->path);
+            $url = ConfigValidator::joinUrl($candidates[0] ?? $this->serverRoot, $draft->path);
             return $this->transport->send($draft->method, $url, $headerLines, $draft->wireBody);
         }
         $maxAttempts = 1 + \min($this->maxRetryCount, \max(0, \count($candidates) - 1));
@@ -178,6 +182,23 @@ final class WopClient
     }
 
     /**
+     * 网关根地址归一：redirect 到配置层同口径（host 小写、去默认端口、去尾斜杠）。
+     * 解析失败（直接构造绕过校验）时退回仅去尾斜杠。
+     */
+    private static function normalizeGatewayRoot(string $root): string
+    {
+        $trimmed = \rtrim(\trim($root), '/');
+        if ($trimmed === '') {
+            return '';
+        }
+        try {
+            return ConfigValidator::validateGatewayUrl($trimmed, 'serverRoot');
+        } catch (WopException) {
+            return $trimmed;
+        }
+    }
+
+    /**
      * 候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。
      *
      * @param list<string> $backups
@@ -187,10 +208,10 @@ final class WopClient
     {
         $out = [];
         $seen = [];
-        // 先剔尾斜杠再比对：配置层会归一，但直接构造 WopClient 不经该层，
-        // https://gw/gw/ 与 https://gw/gw 会被当成两个候选
+        // 与配置层 validateGatewayUrl 同口径归一（host 小写、去默认端口、去尾斜杠）：
+        // 直接构造 WopClient 不经该层，同一台网关的两种写法会各占一次重试预算
         foreach ([$primary, ...$backups] as $raw) {
-            $root = \rtrim((string) $raw, '/');
+            $root = self::normalizeGatewayRoot((string) $raw);
             if ($root === '' || isset($seen[$root])) {
                 continue;
             }
