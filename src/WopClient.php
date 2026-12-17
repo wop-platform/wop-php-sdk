@@ -112,6 +112,8 @@ final class WopClient
      * 一站式调用：buildRequest → send → 非 2xx 拦截 → verifyResponse（§2）。
      *
      * @param string|array<array-key, mixed>|object|null $body 见 {@see self::buildRequest()}
+     * @param array<string, mixed> $overrides 请求级覆盖（§6/K24）：仅支持 `serverRoot` 键，
+     *        多余键即拒；设置后本笔候选集 = [归一化后的覆盖地址]，Failover 关闭
      */
     public function execute(
         string $method,
@@ -120,21 +122,52 @@ final class WopClient
         string $level = EncryptHeader::LEVEL_L0,
         ?string $requestId = null,
         ?string $subMchId = null,
+        array $overrides = [],
     ): VerifyResult {
         if ($this->transport === null || $this->serverRoot === null) {
             throw WopException::configuration('未配置传输，无法 execute');
         }
         ConfigValidator::validateApiPath($path);
+        $overrideServerRoot = self::resolveOverrideServerRoot($overrides);
         $draft = $this->buildRequest($method, $path, $body, $level, null, null, null, $requestId, $subMchId);
         $headerLines = [];
         foreach ($draft->headers as $name => $value) {
             $headerLines[] = $name . ': ' . $value;
         }
-        $response = $this->sendWithFailover($draft, $headerLines);
+        $response = $this->sendWithFailover($draft, $headerLines, $overrideServerRoot);
         if (!$response->isSuccess()) {
             throw new WopGatewayResponseException($response->statusCode, $response->body);
         }
         return $this->verifyResponse($response->headers, $response->body, $draft->path, $draft->method);
+    }
+
+    /**
+     * 请求级 serverRoot 覆盖解析（§6.2/§6.3/K24）：多余键拒绝；未设置或空白 → 沿用全局；
+     * 非法值调用期即抛 configuration，校验归一与构造期 validateGatewayUrl 同口径。
+     *
+     * @param array<string, mixed> $overrides
+     */
+    private static function resolveOverrideServerRoot(array $overrides): ?string
+    {
+        if ($overrides === []) {
+            return null;
+        }
+        foreach ($overrides as $key => $value) {
+            if ($key !== 'serverRoot') {
+                throw WopException::configuration('不支持的请求级覆盖项: ' . $key);
+            }
+        }
+        $root = $overrides['serverRoot'];
+        if ($root === null) {
+            return null;
+        }
+        if (!\is_string($root)) {
+            throw WopException::configuration('请求级覆盖 serverRoot 须为字符串');
+        }
+        if (\trim($root) === '') {
+            return null;
+        }
+        return ConfigValidator::validateGatewayUrl($root, 'serverRoot');
     }
 
     /**
@@ -145,12 +178,16 @@ final class WopClient
      * 一律不重试——非幂等 POST 重复提交风险。
      *
      * @param list<string> $headerLines 已格式化的头行（签名头在各候选间完全一致）
+     * @param string|null  $overrideServerRoot 请求级覆盖地址（已归一）；非 null 时候选集整组替换、本笔关闭 Failover（K3）
      */
-    private function sendWithFailover(RequestDraft $draft, array $headerLines): TransportResponse
+    private function sendWithFailover(RequestDraft $draft, array $headerLines, ?string $overrideServerRoot = null): TransportResponse
     {
         \assert($this->transport !== null && $this->serverRoot !== null);
-        $candidates = self::failoverCandidates($this->serverRoot, $this->backupServerRoots);
-        // 未配备用网关：单次投递并显式下发主候选地址；底层异常原样上抛（不产生 K22 消息）
+        $candidates = $overrideServerRoot !== null
+            ? [$overrideServerRoot]
+            : self::failoverCandidates($this->serverRoot, $this->backupServerRoots);
+        // 单候选（未配备用网关或请求级覆盖）：单次投递并显式下发该地址（不依赖构造期 baseUrl）；
+        // 底层异常原样上抛（不发生 Failover，不产生 K22 消息）
         if (\count($candidates) <= 1) {
             $url = ConfigValidator::joinUrl($candidates[0] ?? $this->serverRoot, $draft->path);
             return $this->transport->send($draft->method, $url, $headerLines, $draft->wireBody);

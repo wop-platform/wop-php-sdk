@@ -133,6 +133,17 @@ SDK 自动写入 `x-wop-sub-mch-id` 并纳入 `x-wop-sign` 的 signedHeaders（�
 仅接受可打印 ASCII、无内部空白、≤128 字符）。该头仅在网关子商户灰度放行且应用为 ISV 应用
 （app_type=20）时生效；不传 = 应用自身身份，头缺席，行为与旧版逐字节一致。
 
+**请求级网关覆盖（K3）**：单笔请求临时改投另一环境网关，`execute` 传 `overrides`：
+
+```php
+$client->execute('POST', '/gateway/order/create', $body, 'L0',
+                 overrides: ['serverRoot' => 'https://staging.example.com/gateway']);
+```
+
+本笔候选集 = 覆盖地址（归一化与构造期同口径），Failover 与跨网关重试关闭，失败异常原样上抛；
+签名只覆盖 path，出向字节与不覆盖时一致。仅支持 `serverRoot` 键，非法值调用期即抛 `WopException`；
+不传该参数行为与旧版完全一致。
+
 ## 向量自测（conformance）
 
 ```bash
@@ -159,7 +170,12 @@ vendor/bin/phpunit                  # 139 项断言全绿（含黄金向量套�
   读超时与任何 HTTP 状态码不重试；
 - **连接超时不切**：cURL errno 28（`OPERATION_TIMEDOUT`）对连接与读两阶段同码，无法区分，按 K4 fail-safe 处理；
   Guzzle CurlHandler 把 28/52 也归 connectionErrors 抛 `ConnectException`，SDK 凭 errno 精判——读超时不会被误当连接失败重试；
-- 未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛。
+- 未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛；
+- **请求级 serverRoot 覆盖**（`execute` 新增 `overrides` 参数）：单笔请求临时改投另一环境网关，
+  `['serverRoot' => 'https://staging.example.com/gateway']`——候选集整组替换为该地址（归一化与构造期同口径），
+  本笔 Failover 与跨网关重试关闭，失败异常原样上抛；签名只覆盖 path 不含 host，出向字节与不覆盖时一致；
+  仅支持 `serverRoot` 键（多余键、HTTP 明文、query/fragment 调用期即抛 `WopException`），
+  不传该参数时行为与旧版完全一致。
 
 ## 依赖说明
 
