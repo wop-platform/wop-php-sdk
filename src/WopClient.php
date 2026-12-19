@@ -220,7 +220,7 @@ final class WopClient
 
     /**
      * 网关根地址归一：redirect 到配置层同口径（host 小写、去默认端口、去尾斜杠）。
-     * 解析失败（直接构造绕过校验）时退回仅去尾斜杠。
+     * 解析失败（直接构造绕过校验）时退回仅去尾斜杠；含非空 user-info 的地址不退回，原样上抛校验异常。
      */
     private static function normalizeGatewayRoot(string $root): string
     {
@@ -230,7 +230,12 @@ final class WopClient
         }
         try {
             $normalized = ConfigValidator::validateGatewayUrl($trimmed, 'serverRoot');
-        } catch (WopException) {
+        } catch (WopException $e) {
+            // 回退只留给非 HTTPS 测试地址：含 user-info 的原串回退会把凭据投递出去
+            $parts = \parse_url($trimmed);
+            if ($parts !== false && isset($parts['user']) && ($parts['user'] !== '' || isset($parts['pass']))) {
+                throw $e;
+            }
             return $trimmed;
         }
         // 显式默认端口与省略等价（https://gw:443/x ≡ https://gw/x）

@@ -10,6 +10,7 @@ use Wop\Sdk\Transport\CurlTransport;
 use Wop\Sdk\Transport\TransportInterface;
 use Wop\Sdk\Transport\TransportResponse;
 use Wop\Sdk\WopClient;
+use Wop\Sdk\WopException;
 use Wop\Sdk\WopGatewayResponseException;
 use Wop\Sdk\WopTransportException;
 
@@ -242,6 +243,76 @@ final class FailoverTest extends VectorCase
             [self::BACKUP1],
             -1,
         );
+    }
+
+    /**
+     * @param list<string> $backups
+     */
+    private static function directClient(TransportInterface $transport, string $serverRoot, array $backups = []): WopClient
+    {
+        $keys = self::keys()['rsa3072'];
+
+        return new WopClient(
+            new \Wop\Sdk\WopConfig(
+                'app_10012481831',
+                'WOP-RSA3072-SHA256',
+                $keys['privatePkcs8B64'],
+                $keys['publicSpkiB64'],
+            ),
+            $transport,
+            $serverRoot,
+            $backups,
+        );
+    }
+
+    public function testDirectConstructUserInfoServerRootRejectedBeforeDelivery(): void
+    {
+        // 直接构造绕过 builder 校验：normalizeGatewayRoot 的回退不得把含 user-info 的原串投递出去
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, 'https://:@gw.example.com/gateway');
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('含 user-info 的 serverRoot 应拒绝');
+        } catch (WopException $e) {
+            self::assertStringContainsString('serverRoot 不得含 user-info: https://:@gw.example.com/gateway', $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    public function testDirectConstructUserInfoBackupRootRejectedBeforeDelivery(): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, self::PRIMARY, ['https://user:pass@backup.example.com/gateway']);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('含 user-info 的 backupServerRoots 应拒绝');
+        } catch (WopException $e) {
+            self::assertStringContainsString('不得含 user-info', $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    public function testDirectConstructEmptyUserInfoServerRootAllowed(): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+
+        self::directClient($transport, 'https://@gw.example.com/gateway')->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame(['https://gw.example.com/gateway' . self::PATH], $transport->urls);
+    }
+
+    public function testDirectConstructPlainHttpRootStillFallsBack(): void
+    {
+        // 回退保留给非 HTTPS 测试地址（http://127.0.0.1:port），不得一刀切重抛
+        $transport = new ScriptedTransport(['ok']);
+
+        self::directClient($transport, 'http://127.0.0.1:18080/gateway')->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame(['http://127.0.0.1:18080/gateway' . self::PATH], $transport->urls);
     }
 
     public function testNoBackupKeepsSingleDelivery(): void

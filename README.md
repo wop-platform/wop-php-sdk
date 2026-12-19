@@ -172,7 +172,8 @@ vendor/bin/phpunit                  # 139 项断言全绿（含黄金向量套�
   Guzzle CurlHandler 把 28/52 也归 connectionErrors 抛 `ConnectException`，SDK 凭 errno 精判——读超时不会被误当连接失败重试；
 - 未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛；
 - **网关地址 user-info 收紧**：含非空 user-info 的 `serverRoot` / `backupServerRoots` / 请求级 `overrides.serverRoot`
-  此前被接受（凭据被静默剥离），现在构造期与请求级覆盖均抛 `WopException`；空 user-info `https://@host` 仍放行；
+  此前被接受（配置路径凭据被静默剥离，直接 `new WopClient(...)` 更会原样投递），现在配置校验与请求级覆盖均抛 `WopException`，
+  直接构造路径在首次 `execute` 时同样拒绝（零投递）；空 user-info `https://@host` 仍放行；
 - **请求级 serverRoot 覆盖**（`execute` 新增 `overrides` 参数）：单笔请求临时改投另一环境网关，
   `['serverRoot' => 'https://staging.example.com/gateway']`——候选集整组替换为该地址（归一化与构造期同口径），
   本笔 Failover 与跨网关重试关闭，失败异常原样上抛；签名只覆盖 path 不含 host，出向字节与不覆盖时一致；
