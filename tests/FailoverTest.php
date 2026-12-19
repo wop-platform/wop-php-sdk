@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use PHPUnit\Framework\Attributes\DataProviderExternal;
 use Wop\Sdk\Config\HttpClientSettings;
 use Wop\Sdk\Config\WopSdkConfig;
 use Wop\Sdk\Transport\CurlTransport;
@@ -291,9 +292,42 @@ final class FailoverTest extends VectorCase
             $client->execute('POST', self::PATH, '{"a":1}');
             self::fail('含 user-info 的 backupServerRoots 应拒绝');
         } catch (WopException $e) {
-            self::assertStringContainsString('不得含 user-info: backup.example.com', $e->getMessage());
+            self::assertSame('backupServerRoots[0] 不得含 user-info: backup.example.com', $e->getMessage());
             self::assertStringNotContainsString('@', $e->getMessage());
             self::assertStringNotContainsString('user:', $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    #[DataProviderExternal(ConfigLoadingGapTest::class, 'credentialedMalformedUrlProvider')]
+    public function testDirectConstructCredentialedMalformedServerRootRejectedBeforeDelivery(string $root, string $category): void
+    {
+        // 少/多斜杠等畸形写法 PHP 解析不出 host，libcurl 却照样按 user-info 投出凭据
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, $root);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('带凭据的畸形 serverRoot 应拒绝: ' . $root);
+        } catch (WopException $e) {
+            self::assertSame('serverRoot ' . $category, $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    #[DataProviderExternal(ConfigLoadingGapTest::class, 'credentialedMalformedUrlProvider')]
+    public function testDirectConstructCredentialedMalformedBackupRootRejectedBeforeDelivery(string $root, string $category): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, self::PRIMARY, [self::BACKUP1, $root]);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('带凭据的畸形 backupServerRoots 应拒绝: ' . $root);
+        } catch (WopException $e) {
+            self::assertSame('backupServerRoots[1] ' . $category, $e->getMessage());
         }
 
         self::assertSame([], $transport->urls, '拒绝须发生在投递前');
