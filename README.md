@@ -174,7 +174,7 @@ vendor/bin/phpunit                  # 139 项断言全绿（含黄金向量套�
 - **请求级 serverRoot 覆盖**（`execute` 新增 `overrides` 参数）：单笔请求临时改投另一环境网关，
   `['serverRoot' => 'https://staging.example.com/gateway']`——候选集整组替换为该地址（归一化与构造期同口径），
   本笔 Failover 与跨网关重试关闭，失败异常原样上抛；签名只覆盖 path 不含 host，出向字节与不覆盖时一致；
-  仅支持 `serverRoot` 键（多余键、HTTP 明文、query/fragment 调用期即抛 `WopException`），
+  仅支持 `serverRoot` 键（多余键、HTTP 明文、query/fragment、user-info 调用期即抛 `WopException`），
   不传该参数时行为与旧版完全一致。
 
 ## 依赖说明

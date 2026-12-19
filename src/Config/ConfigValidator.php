@@ -75,7 +75,7 @@ final class ConfigValidator
     }
 
     /** K20：HTTPS 绝对 URL，拒绝 query/fragment。 */
-        /** 网关地址校验（K20：HTTPS 绝对 URL，拒 query/fragment），返回 trim 值。 */
+        /** 网关地址校验（K20：HTTPS 绝对 URL，拒 query/fragment 与 user-info），返回 trim 值。 */
     public static function validateGatewayUrl(string $value, string $fieldName): string
     {
         $trimmed = trim($value);
@@ -92,6 +92,9 @@ final class ConfigValidator
         }
         if (isset($parts['query']) || isset($parts['fragment'])) {
             throw WopException::configuration($fieldName . ' 不得含 query 或 fragment: ' . $trimmed);
+        }
+        if (isset($parts['user']) && ($parts['user'] !== '' || isset($parts['pass']))) {
+            throw WopException::configuration($fieldName . ' 不得含 user-info: ' . $trimmed);
         }
 
         $path = $parts['path'] ?? '';

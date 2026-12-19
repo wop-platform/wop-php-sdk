@@ -354,6 +354,37 @@ final class ConfigLoadingGapTest extends VectorCase
         ConfigValidator::validateGatewayUrl('https://gw.example.com:abc/gateway', 'serverRoot');
     }
 
+    public function testGatewayUrlUserInfoRejected(): void
+    {
+        $cases = [
+            'user:pass' => 'https://user:pass@gw.example.com/gateway',
+            '仅冒号' => 'https://:@gw.example.com/gateway',
+            '带首尾空白' => '  https://user@gw.example.com/gateway  ',
+        ];
+        foreach ($cases as $url) {
+            try {
+                ConfigValidator::validateGatewayUrl($url, 'serverRoot');
+                $this->fail('含 user-info 应拒绝: ' . $url);
+            } catch (WopException $e) {
+                $this->assertStringContainsString('serverRoot 不得含 user-info: ' . trim($url), $e->getMessage());
+            }
+        }
+    }
+
+    public function testGatewayUrlEmptyUserInfoAllowed(): void
+    {
+        $this->assertSame('https://gw.example.com/gateway', ConfigValidator::validateGatewayUrl('https://@gw.example.com/gateway', 'serverRoot'));
+    }
+
+    public function testBackupRootUserInfoRejected(): void
+    {
+        $this->expectException(WopException::class);
+        $this->expectExceptionMessage('backupServerRoots[2] 不得含 user-info: https://user@gw.example.com/gateway');
+        $this->baseBuilder()
+            ->backupServerRoots(['https://ok.example.com/gateway', 'https://user@gw.example.com/gateway'])
+            ->build();
+    }
+
     public function testValidateApiPathNegatives(): void
     {
         $cases = [

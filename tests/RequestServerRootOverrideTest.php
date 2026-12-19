@@ -137,8 +137,19 @@ final class RequestServerRootOverrideTest extends VectorCase
             'http 明文' => ['http://override.example.com/gateway'],
             'query' => ['https://override.example.com/gateway?a=1'],
             'fragment' => ['https://override.example.com/gateway#frag'],
+            'user-info' => ['https://user:pass@override.example.com/gateway'],
+            'user-info 仅冒号' => ['https://:@override.example.com/gateway'],
             '非字符串' => [['nested']],
         ];
+    }
+
+    public function testOverrideEmptyUserInfoAllowed(): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+
+        self::client($transport)->execute('POST', self::PATH, '{"a":1}', overrides: ['serverRoot' => 'https://@override.example.com/gateway']);
+
+        self::assertSame([self::OVERRIDE . self::PATH], $transport->urls);
     }
 
     public function testUnknownOverrideKeyRejected(): void
