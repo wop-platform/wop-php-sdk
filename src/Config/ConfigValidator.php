@@ -74,8 +74,7 @@ final class ConfigValidator
         );
     }
 
-    /** K20：HTTPS 绝对 URL，拒绝 query/fragment。 */
-        /** 网关地址校验（K20：HTTPS 绝对 URL，拒 query/fragment 与 user-info），返回 trim 值。 */
+    /** 网关地址校验（K20：HTTPS 绝对 URL，拒 query/fragment 与 user-info），返回 trim 值。 */
     public static function validateGatewayUrl(string $value, string $fieldName): string
     {
         $trimmed = trim($value);

@@ -117,7 +117,7 @@ final class RequestServerRootOverrideTest extends VectorCase
     }
 
     #[DataProvider('invalidOverrideProvider')]
-    public function testInvalidOverrideRejectedAtCallTime(string|int|array $value): void
+    public function testInvalidOverrideRejectedAtCallTime(string|int|array $value, string $expected): void
     {
         $transport = new ScriptedTransport(['ok']);
 
@@ -126,6 +126,7 @@ final class RequestServerRootOverrideTest extends VectorCase
             self::fail('非法覆盖应拒绝');
         } catch (WopException $e) {
             self::assertStringContainsString('serverRoot', $e->getMessage());
+            self::assertStringContainsString($expected, $e->getMessage());
         }
 
         self::assertCount(0, $transport->urls, '拒绝须发生在投递前');
@@ -134,12 +135,12 @@ final class RequestServerRootOverrideTest extends VectorCase
     public static function invalidOverrideProvider(): array
     {
         return [
-            'http 明文' => ['http://override.example.com/gateway'],
-            'query' => ['https://override.example.com/gateway?a=1'],
-            'fragment' => ['https://override.example.com/gateway#frag'],
-            'user-info' => ['https://user:pass@override.example.com/gateway'],
-            'user-info 仅冒号' => ['https://:@override.example.com/gateway'],
-            '非字符串' => [['nested']],
+            'http 明文' => ['http://override.example.com/gateway', '须为 HTTPS 绝对 URL'],
+            'query' => ['https://override.example.com/gateway?a=1', '不得含 query 或 fragment'],
+            'fragment' => ['https://override.example.com/gateway#frag', '不得含 query 或 fragment'],
+            'user-info' => ['https://user:pass@override.example.com/gateway', '不得含 user-info'],
+            'user-info 仅冒号' => ['https://:@override.example.com/gateway', '不得含 user-info'],
+            '非字符串' => [['nested'], '须为字符串'],
         ];
     }
 
