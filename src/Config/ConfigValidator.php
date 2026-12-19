@@ -53,7 +53,7 @@ final class ConfigValidator
         $serverRoot = self::validateGatewayUrl($raw->serverRoot, 'serverRoot');
         $backups = [];
         foreach ($raw->backupServerRoots as $index => $value) {
-            $backups[] = self::validateGatewayUrl($value, 'backupServerRoots[' . ($index + 1) . ']');
+            $backups[] = self::validateGatewayUrl($value, 'backupServerRoots[' . $index . ']');
         }
 
         $http = $raw->httpClient;
@@ -79,12 +79,16 @@ final class ConfigValidator
     {
         $trimmed = trim($value);
         if ($trimmed === '') {
-            throw WopException::configuration($fieldName . ' 不是合法 URL');
+            throw WopException::configuration($fieldName . ' 不是合法 URL: ' . $value);
         }
 
         $parts = parse_url($trimmed);
         if ($parts === false || !isset($parts['host'])) {
-            throw WopException::configuration($fieldName . ' 不是合法 URL');
+            if (self::rawUserInfo($trimmed) !== '') {
+                throw WopException::configuration($fieldName . ' 不得含 user-info');
+            }
+            // 解析不出 host 的原串含 @ 时可能带凭据，不回显
+            throw WopException::configuration($fieldName . ' 不是合法 URL' . (str_contains($trimmed, '@') ? '' : ': ' . $trimmed));
         }
         $display = self::stripUserInfo($parts);
         if (!isset($parts['scheme'])) {
@@ -97,8 +101,9 @@ final class ConfigValidator
             throw WopException::configuration($fieldName . ' 不得含 query 或 fragment: ' . $display);
         }
         if (isset($parts['user']) && ($parts['user'] !== '' || isset($parts['pass']))) {
-            $host = parse_url($trimmed, PHP_URL_HOST);
-            throw WopException::configuration($fieldName . ' 不得含 user-info' . (\is_string($host) && $host !== '' ? ': ' . $host : ''));
+            // 畸形端口时 parse_url 把 `host:port` 整段留在 host 里
+            $host = preg_replace('/(?::\d+)+$/', '', $parts['host']);
+            throw WopException::configuration($fieldName . ' 不得含 user-info: ' . $host);
         }
 
         $path = $parts['path'] ?? '';
@@ -123,6 +128,22 @@ final class ConfigValidator
             . ($parts['path'] ?? '')
             . (isset($parts['query']) ? '?' . $parts['query'] : '')
             . (isset($parts['fragment']) ? '#' . $parts['fragment'] : '');
+    }
+
+    /**
+     * 解析不出 host 时取原串 authority 段（`//` 之后到首个 / ? #）最后一个 `@` 前的 user-info：parse_url 认不出的写法由它兜底。
+     */
+    private static function rawUserInfo(string $url): string
+    {
+        $start = strpos($url, '//');
+        if ($start === false) {
+            return '';
+        }
+        $rest = substr($url, $start + 2);
+        $authority = substr($rest, 0, strcspn($rest, '/?#'));
+        $at = strrpos($authority, '@');
+
+        return $at === false ? '' : substr($authority, 0, $at);
     }
 
     /** §7.7 API path 语法校验。 */

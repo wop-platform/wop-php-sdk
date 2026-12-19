@@ -142,6 +142,10 @@ final class RequestServerRootOverrideTest extends VectorCase
             'fragment' => ['https://override.example.com/gateway#frag', '不得含 query 或 fragment'],
             'user-info' => ['https://user:pass@override.example.com/gateway', 'serverRoot 不得含 user-info: override.example.com'],
             'user-info 仅冒号' => ['https://:@override.example.com/gateway', 'serverRoot 不得含 user-info: override.example.com'],
+            'user-info 无 host' => ['https://u:p@', 'serverRoot 不得含 user-info'],
+            '少斜杠带凭据' => ['https:/user:pw@host', 'serverRoot 不是合法 URL'],
+            '三斜杠带凭据' => ['https:///user:pw@host', 'serverRoot 不是合法 URL'],
+            '无 scheme 带凭据' => ['/user:pw@host', 'serverRoot 不是合法 URL'],
             '非字符串' => [['nested'], '须为字符串'],
         ];
     }

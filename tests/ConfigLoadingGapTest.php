@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use Wop\Sdk\Config\Builder;
 use Wop\Sdk\Config\ConfigJsonParser;
 use Wop\Sdk\Config\ConfigValidator;
@@ -336,7 +337,7 @@ final class ConfigLoadingGapTest extends VectorCase
     public function testEmptyBackupRootRejected(): void
     {
         $this->expectException(WopException::class);
-        $this->expectExceptionMessage('backupServerRoots[1] 不是合法 URL');
+        $this->expectExceptionMessage('backupServerRoots[0] 不是合法 URL');
         $this->baseBuilder()->backupServerRoots(['', 'https://ok.example.com/gateway'])->build();
     }
 
@@ -426,10 +427,104 @@ final class ConfigLoadingGapTest extends VectorCase
     public function testBackupRootUserInfoRejected(): void
     {
         $this->expectException(WopException::class);
-        $this->expectExceptionMessage('backupServerRoots[2] 不得含 user-info: gw.example.com');
+        $this->expectExceptionMessage('backupServerRoots[1] 不得含 user-info: gw.example.com');
         $this->baseBuilder()
             ->backupServerRoots(['https://ok.example.com/gateway', 'https://user@gw.example.com/gateway'])
             ->build();
+    }
+
+    /** 带凭据且解析不出 host 的地址：认出 user-info 的只报类别不带 host，其余不回显地址。 */
+    public static function credentialedMalformedUrlProvider(): array
+    {
+        return [
+            'authority 只有 user-info' => ['https://u:p@', '不得含 user-info'],
+            'authority 只有用户名' => ['https://user@', '不得含 user-info'],
+            'authority 只有冒号' => ['https://:@', '不得含 user-info'],
+            '端口越界' => ['https://u:p@gw.example.com:99999', '不得含 user-info'],
+            '少斜杠' => ['https:/user:pw@host', '不是合法 URL'],
+            '三斜杠' => ['https:///user:pw@host', '不是合法 URL'],
+            '四斜杠' => ['https:////user:pw@127.0.0.1:18080', '不是合法 URL'],
+            '无 scheme' => ['/user:pw@host', '不是合法 URL'],
+            '只有口令' => ['https:/:pw@gateway', '不是合法 URL'],
+            '相对串' => ['user:pw@127.0.0.1:18080/gateway', '不是合法 URL'],
+            'http 少斜杠' => ['http:/user:pw@host', '不是合法 URL'],
+            'http 无斜杠' => ['http:user:pw@host', '不是合法 URL'],
+            '带 query' => ['https:/user:pw@host?x=1', '不是合法 URL'],
+        ];
+    }
+
+    #[DataProvider('credentialedMalformedUrlProvider')]
+    public function testGatewayUrlCredentialedMalformedRejectedWithoutEcho(string $url, string $category): void
+    {
+        try {
+            ConfigValidator::validateGatewayUrl($url, 'serverRoot');
+            $this->fail('带凭据的畸形地址应拒绝: ' . $url);
+        } catch (WopException $e) {
+            $this->assertSame('serverRoot ' . $category, $e->getMessage());
+        }
+    }
+
+    #[DataProvider('credentialedMalformedUrlProvider')]
+    public function testCredentialedMalformedRootsRejectedAtLoadWithoutEcho(string $url, string $category): void
+    {
+        $ok = 'https://ok.example.com/gateway';
+        $loads = [
+            'JSON serverRoot' => [
+                fn () => ConfigJsonParser::parse($this->validJson(overrides: ['serverRoot' => $url])),
+                'serverRoot ' . $category,
+            ],
+            'JSON backupServerRoots' => [
+                fn () => ConfigJsonParser::parse($this->validJson(overrides: ['backupServerRoots' => [$ok, $url]])),
+                'backupServerRoots[1] ' . $category,
+            ],
+            'Builder serverRoot' => [
+                fn () => $this->baseBuilder()->serverRoot($url)->build(),
+                'serverRoot ' . $category,
+            ],
+            'Builder backupServerRoots' => [
+                fn () => $this->baseBuilder()->backupServerRoots([$url])->build(),
+                'backupServerRoots[0] ' . $category,
+            ],
+        ];
+        foreach ($loads as $name => [$load, $expected]) {
+            try {
+                $load();
+                $this->fail($name . ': 带凭据的畸形地址应在加载期拒绝');
+            } catch (WopException $e) {
+                $this->assertSame($expected, $e->getMessage(), $name);
+            }
+        }
+    }
+
+    /** 不含 @ 的解析失败输入：照旧回显原地址。 */
+    public function testUnparsableUrlWithoutAtEchoesAddress(): void
+    {
+        $cases = [
+            '空' => ['', 'serverRoot 不是合法 URL: '],
+            '空白' => ['   ', 'serverRoot 不是合法 URL:    '],
+            '端口非数字' => ['https://gw.example.com:abc/gateway', 'serverRoot 不是合法 URL: https://gw.example.com:abc/gateway'],
+            '缺 scheme' => ['gw.example.com/gateway', 'serverRoot 不是合法 URL: gw.example.com/gateway'],
+            '三斜杠' => ['https:///gateway', 'serverRoot 不是合法 URL: https:///gateway'],
+            '端口越界' => ['https://gw.example.com:99999/gateway', 'serverRoot 不是合法 URL: https://gw.example.com:99999/gateway'],
+        ];
+        foreach ($cases as [$url, $expected]) {
+            try {
+                ConfigValidator::validateGatewayUrl($url, 'serverRoot');
+                $this->fail('解析失败的地址应拒绝: ' . $url);
+            } catch (WopException $e) {
+                $this->assertSame($expected, $e->getMessage());
+            }
+        }
+    }
+
+    public function testGatewayUrlUserInfoMessageOmitsMalformedPort(): void
+    {
+        try {
+            ConfigValidator::validateGatewayUrl('https://user:pw@127.0.0.1:18080:1', 'serverRoot');
+            $this->fail('含 user-info 应拒绝');
+        } catch (WopException $e) {
+            $this->assertSame('serverRoot 不得含 user-info: 127.0.0.1', $e->getMessage());
+        }
     }
 
     public function testValidateApiPathNegatives(): void
