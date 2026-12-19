@@ -127,6 +127,8 @@ final class RequestServerRootOverrideTest extends VectorCase
         } catch (WopException $e) {
             self::assertStringContainsString('serverRoot', $e->getMessage());
             self::assertStringContainsString($expected, $e->getMessage());
+            self::assertStringNotContainsString('@', $e->getMessage());
+            self::assertStringNotContainsString('user:', $e->getMessage());
         }
 
         self::assertCount(0, $transport->urls, '拒绝须发生在投递前');
@@ -138,8 +140,8 @@ final class RequestServerRootOverrideTest extends VectorCase
             'http 明文' => ['http://override.example.com/gateway', '须为 HTTPS 绝对 URL'],
             'query' => ['https://override.example.com/gateway?a=1', '不得含 query 或 fragment'],
             'fragment' => ['https://override.example.com/gateway#frag', '不得含 query 或 fragment'],
-            'user-info' => ['https://user:pass@override.example.com/gateway', '不得含 user-info'],
-            'user-info 仅冒号' => ['https://:@override.example.com/gateway', '不得含 user-info'],
+            'user-info' => ['https://user:pass@override.example.com/gateway', 'serverRoot 不得含 user-info: override.example.com'],
+            'user-info 仅冒号' => ['https://:@override.example.com/gateway', 'serverRoot 不得含 user-info: override.example.com'],
             '非字符串' => [['nested'], '须为字符串'],
         ];
     }

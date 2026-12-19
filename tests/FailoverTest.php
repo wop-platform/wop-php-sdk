@@ -275,7 +275,8 @@ final class FailoverTest extends VectorCase
             $client->execute('POST', self::PATH, '{"a":1}');
             self::fail('含 user-info 的 serverRoot 应拒绝');
         } catch (WopException $e) {
-            self::assertStringContainsString('serverRoot 不得含 user-info: https://:@gw.example.com/gateway', $e->getMessage());
+            self::assertSame('serverRoot 不得含 user-info: gw.example.com', $e->getMessage());
+            self::assertStringNotContainsString('://', $e->getMessage());
         }
 
         self::assertSame([], $transport->urls, '拒绝须发生在投递前');
@@ -290,7 +291,9 @@ final class FailoverTest extends VectorCase
             $client->execute('POST', self::PATH, '{"a":1}');
             self::fail('含 user-info 的 backupServerRoots 应拒绝');
         } catch (WopException $e) {
-            self::assertStringContainsString('不得含 user-info', $e->getMessage());
+            self::assertStringContainsString('不得含 user-info: backup.example.com', $e->getMessage());
+            self::assertStringNotContainsString('@', $e->getMessage());
+            self::assertStringNotContainsString('user:', $e->getMessage());
         }
 
         self::assertSame([], $transport->urls, '拒绝须发生在投递前');

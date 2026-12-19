@@ -357,16 +357,63 @@ final class ConfigLoadingGapTest extends VectorCase
     public function testGatewayUrlUserInfoRejected(): void
     {
         $cases = [
-            'user:pass' => 'https://user:pass@gw.example.com/gateway',
-            '仅冒号' => 'https://:@gw.example.com/gateway',
-            '带首尾空白' => '  https://user@gw.example.com/gateway  ',
+            'user:pass' => ['https://user:pass@gw.example.com/gateway', 'gw.example.com'],
+            '仅冒号' => ['https://:@gw.example.com/gateway', 'gw.example.com'],
+            '带端口' => ['https://user:pass@gw.example.com:8443/gateway', 'gw.example.com'],
+            '带首尾空白' => ['  https://user@gw.example.com/gateway  ', 'gw.example.com'],
         ];
-        foreach ($cases as $url) {
+        foreach ($cases as [$url, $host]) {
             try {
                 ConfigValidator::validateGatewayUrl($url, 'serverRoot');
                 $this->fail('含 user-info 应拒绝: ' . $url);
             } catch (WopException $e) {
-                $this->assertStringContainsString('serverRoot 不得含 user-info: ' . trim($url), $e->getMessage());
+                $this->assertSame('serverRoot 不得含 user-info: ' . $host, $e->getMessage());
+            }
+        }
+    }
+
+    public function testGatewayUrlUserInfoMessageOmitsCredentials(): void
+    {
+        try {
+            ConfigValidator::validateGatewayUrl('https://user:pass@gw.example.com:8443/gateway', 'serverRoot');
+            $this->fail('含 user-info 应拒绝');
+        } catch (WopException $e) {
+            $this->assertSame('serverRoot 不得含 user-info: gw.example.com', $e->getMessage());
+            $this->assertStringNotContainsString('user:', $e->getMessage());
+            $this->assertStringNotContainsString('@', $e->getMessage());
+            $this->assertStringNotContainsString(':8443', $e->getMessage());
+            $this->assertStringNotContainsString('://', $e->getMessage());
+        }
+    }
+
+    public function testGatewayUrlRejectionMessagesStripUserInfo(): void
+    {
+        $cases = [
+            'HTTPS 错误' => [
+                'http://user:pass@gw.example.com',
+                'serverRoot 须为 HTTPS 绝对 URL: http://gw.example.com',
+            ],
+            'query 错误' => [
+                'https://user:pass@gw.example.com?x=1',
+                'serverRoot 不得含 query 或 fragment: https://gw.example.com?x=1',
+            ],
+            'fragment 错误带端口' => [
+                'https://user:pass@gw.example.com:8443/path#frag',
+                'serverRoot 不得含 query 或 fragment: https://gw.example.com:8443/path#frag',
+            ],
+            '缺 scheme' => [
+                '//user:pass@gw.example.com/gateway',
+                'serverRoot 不是合法 URL: //gw.example.com/gateway',
+            ],
+        ];
+        foreach ($cases as [$url, $expected]) {
+            try {
+                ConfigValidator::validateGatewayUrl($url, 'serverRoot');
+                $this->fail('应拒绝: ' . $url);
+            } catch (WopException $e) {
+                $this->assertSame($expected, $e->getMessage());
+                $this->assertStringNotContainsString('user:', $e->getMessage());
+                $this->assertStringNotContainsString('@', $e->getMessage());
             }
         }
     }
@@ -379,7 +426,7 @@ final class ConfigLoadingGapTest extends VectorCase
     public function testBackupRootUserInfoRejected(): void
     {
         $this->expectException(WopException::class);
-        $this->expectExceptionMessage('backupServerRoots[2] 不得含 user-info: https://user@gw.example.com/gateway');
+        $this->expectExceptionMessage('backupServerRoots[2] 不得含 user-info: gw.example.com');
         $this->baseBuilder()
             ->backupServerRoots(['https://ok.example.com/gateway', 'https://user@gw.example.com/gateway'])
             ->build();

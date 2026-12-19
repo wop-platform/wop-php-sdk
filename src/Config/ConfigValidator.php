@@ -79,21 +79,26 @@ final class ConfigValidator
     {
         $trimmed = trim($value);
         if ($trimmed === '') {
-            throw WopException::configuration($fieldName . ' 不是合法 URL: ' . $value);
+            throw WopException::configuration($fieldName . ' 不是合法 URL');
         }
 
         $parts = parse_url($trimmed);
-        if ($parts === false || !isset($parts['scheme'], $parts['host'])) {
-            throw WopException::configuration($fieldName . ' 不是合法 URL: ' . $trimmed);
+        if ($parts === false || !isset($parts['host'])) {
+            throw WopException::configuration($fieldName . ' 不是合法 URL');
+        }
+        $display = self::stripUserInfo($parts);
+        if (!isset($parts['scheme'])) {
+            throw WopException::configuration($fieldName . ' 不是合法 URL: ' . $display);
         }
         if (strcasecmp($parts['scheme'], 'https') !== 0) {
-            throw WopException::configuration($fieldName . ' 须为 HTTPS 绝对 URL: ' . $trimmed);
+            throw WopException::configuration($fieldName . ' 须为 HTTPS 绝对 URL: ' . $display);
         }
         if (isset($parts['query']) || isset($parts['fragment'])) {
-            throw WopException::configuration($fieldName . ' 不得含 query 或 fragment: ' . $trimmed);
+            throw WopException::configuration($fieldName . ' 不得含 query 或 fragment: ' . $display);
         }
         if (isset($parts['user']) && ($parts['user'] !== '' || isset($parts['pass']))) {
-            throw WopException::configuration($fieldName . ' 不得含 user-info: ' . $trimmed);
+            $host = parse_url($trimmed, PHP_URL_HOST);
+            throw WopException::configuration($fieldName . ' 不得含 user-info' . (\is_string($host) && $host !== '' ? ': ' . $host : ''));
         }
 
         $path = $parts['path'] ?? '';
@@ -103,6 +108,21 @@ final class ConfigValidator
             $normalized = substr($normalized, 0, -1);
         }
         return $normalized;
+    }
+
+    /**
+     * 按 parse_url 结果重建地址并剥离 user-info：错误文案不回显凭据。
+     *
+     * @param array<string, int|string> $parts
+     */
+    private static function stripUserInfo(array $parts): string
+    {
+        return (isset($parts['scheme']) ? $parts['scheme'] . '://' : '//')
+            . $parts['host']
+            . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            . ($parts['path'] ?? '')
+            . (isset($parts['query']) ? '?' . $parts['query'] : '')
+            . (isset($parts['fragment']) ? '#' . $parts['fragment'] : '');
     }
 
     /** §7.7 API path 语法校验。 */
