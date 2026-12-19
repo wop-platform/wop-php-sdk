@@ -52,9 +52,9 @@
 | 32 | `Transport/GuzzleTransport.php:40` | bool-flip | `'headers' => self::toAss` | TODO: 传输层超时/缓冲常量族——owner 复核（配置面非协议核心，可论证非等价并补测试） |
 | 33 | `Transport/GuzzleTransport.php:68` | str-empty | `$responseHeaders = [];` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
 | 34 | `Transport/GuzzleTransport.php:99` | int-plus1 | `$pos = \strpos($line, ':` | TODO: 传输层超时/缓冲常量族——owner 复核（配置面非协议核心，可论证非等价并补测试） |
-| 35 | `WopClient.php:419` | str-empty | `'响应套件 ' . $s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
-| 36 | `WopClient.php:419` | str-empty | `'响应套件 ' . $s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
-| 37 | `WopClient.php:431` | bool-flip | `if (!\in_array(self:` | TODO: owner 复核论证 |
-| 38 | `WopClient.php:453` | str-empty | `'签名长度 ' . \s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
-| 39 | `WopClient.php:682` | str-empty | `throw new WopExcepti` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
-| 40 | `WopClient.php:692` | int-plus1 | `return (int) (\micro` | TODO: owner 复核论证 |
+| 35 | `WopClient.php:423` | str-empty | `'响应套件 ' . $s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
+| 36 | `WopClient.php:423` | str-empty | `'响应套件 ' . $s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
+| 37 | `WopClient.php:435` | bool-flip | `if (!\in_array(self:` | TODO: owner 复核论证 |
+| 38 | `WopClient.php:457` | str-empty | `'签名长度 ' . \s` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
+| 39 | `WopClient.php:686` | str-empty | `throw new WopExcepti` | 诊断文案族（见头部说明）；建议补断言击杀而非剔除 |
+| 40 | `WopClient.php:696` | int-plus1 | `return (int) (\micro` | TODO: owner 复核论证 |

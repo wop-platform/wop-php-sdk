@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use PHPUnit\Framework\Attributes\DataProviderExternal;
 use Wop\Sdk\Config\HttpClientSettings;
 use Wop\Sdk\Config\WopSdkConfig;
 use Wop\Sdk\Transport\CurlTransport;
 use Wop\Sdk\Transport\TransportInterface;
 use Wop\Sdk\Transport\TransportResponse;
 use Wop\Sdk\WopClient;
+use Wop\Sdk\WopException;
 use Wop\Sdk\WopGatewayResponseException;
 use Wop\Sdk\WopTransportException;
 
@@ -242,6 +244,112 @@ final class FailoverTest extends VectorCase
             [self::BACKUP1],
             -1,
         );
+    }
+
+    /**
+     * @param list<string> $backups
+     */
+    private static function directClient(TransportInterface $transport, string $serverRoot, array $backups = []): WopClient
+    {
+        $keys = self::keys()['rsa3072'];
+
+        return new WopClient(
+            new \Wop\Sdk\WopConfig(
+                'app_10012481831',
+                'WOP-RSA3072-SHA256',
+                $keys['privatePkcs8B64'],
+                $keys['publicSpkiB64'],
+            ),
+            $transport,
+            $serverRoot,
+            $backups,
+        );
+    }
+
+    public function testDirectConstructUserInfoServerRootRejectedBeforeDelivery(): void
+    {
+        // 直接构造绕过 builder 校验：normalizeGatewayRoot 的回退不得把含 user-info 的原串投递出去
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, 'https://:@gw.example.com/gateway');
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('含 user-info 的 serverRoot 应拒绝');
+        } catch (WopException $e) {
+            self::assertSame('serverRoot 不得含 user-info: gw.example.com', $e->getMessage());
+            self::assertStringNotContainsString('://', $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    public function testDirectConstructUserInfoBackupRootRejectedBeforeDelivery(): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, self::PRIMARY, ['https://user:pass@backup.example.com/gateway']);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('含 user-info 的 backupServerRoots 应拒绝');
+        } catch (WopException $e) {
+            self::assertSame('backupServerRoots[0] 不得含 user-info: backup.example.com', $e->getMessage());
+            self::assertStringNotContainsString('@', $e->getMessage());
+            self::assertStringNotContainsString('user:', $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    #[DataProviderExternal(ConfigLoadingGapTest::class, 'credentialedMalformedUrlProvider')]
+    public function testDirectConstructCredentialedMalformedServerRootRejectedBeforeDelivery(string $root, string $category): void
+    {
+        // 少/多斜杠等畸形写法 PHP 解析不出 host，libcurl 却照样按 user-info 投出凭据
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, $root);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('带凭据的畸形 serverRoot 应拒绝: ' . $root);
+        } catch (WopException $e) {
+            self::assertSame('serverRoot ' . $category, $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    #[DataProviderExternal(ConfigLoadingGapTest::class, 'credentialedMalformedUrlProvider')]
+    public function testDirectConstructCredentialedMalformedBackupRootRejectedBeforeDelivery(string $root, string $category): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, self::PRIMARY, [self::BACKUP1, $root]);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('带凭据的畸形 backupServerRoots 应拒绝: ' . $root);
+        } catch (WopException $e) {
+            self::assertSame('backupServerRoots[1] ' . $category, $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    public function testDirectConstructEmptyUserInfoServerRootAllowed(): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+
+        self::directClient($transport, 'https://@gw.example.com/gateway')->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame(['https://gw.example.com/gateway' . self::PATH], $transport->urls);
+    }
+
+    public function testDirectConstructPlainHttpRootStillFallsBack(): void
+    {
+        // 回退保留给非 HTTPS 测试地址（http://127.0.0.1:port），不得一刀切重抛
+        $transport = new ScriptedTransport(['ok']);
+
+        self::directClient($transport, 'http://127.0.0.1:18080/gateway')->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame(['http://127.0.0.1:18080/gateway' . self::PATH], $transport->urls);
     }
 
     public function testNoBackupKeepsSingleDelivery(): void

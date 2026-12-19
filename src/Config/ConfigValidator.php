@@ -53,7 +53,7 @@ final class ConfigValidator
         $serverRoot = self::validateGatewayUrl($raw->serverRoot, 'serverRoot');
         $backups = [];
         foreach ($raw->backupServerRoots as $index => $value) {
-            $backups[] = self::validateGatewayUrl($value, 'backupServerRoots[' . ($index + 1) . ']');
+            $backups[] = self::validateGatewayUrl($value, 'backupServerRoots[' . $index . ']');
         }
 
         $http = $raw->httpClient;
@@ -74,8 +74,7 @@ final class ConfigValidator
         );
     }
 
-    /** K20：HTTPS 绝对 URL，拒绝 query/fragment。 */
-        /** 网关地址校验（K20：HTTPS 绝对 URL，拒 query/fragment），返回 trim 值。 */
+    /** 网关地址校验（K20：HTTPS 绝对 URL，拒 query/fragment 与 user-info），返回 trim 值。 */
     public static function validateGatewayUrl(string $value, string $fieldName): string
     {
         $trimmed = trim($value);
@@ -84,14 +83,27 @@ final class ConfigValidator
         }
 
         $parts = parse_url($trimmed);
-        if ($parts === false || !isset($parts['scheme'], $parts['host'])) {
-            throw WopException::configuration($fieldName . ' 不是合法 URL: ' . $trimmed);
+        if ($parts === false || !isset($parts['host'])) {
+            if (self::rawUserInfo($trimmed) !== '') {
+                throw WopException::configuration($fieldName . ' 不得含 user-info');
+            }
+            // 解析不出 host 的原串含 @ 时可能带凭据，不回显
+            throw WopException::configuration($fieldName . ' 不是合法 URL' . (str_contains($trimmed, '@') ? '' : ': ' . $trimmed));
+        }
+        $display = self::stripUserInfo($parts);
+        if (!isset($parts['scheme'])) {
+            throw WopException::configuration($fieldName . ' 不是合法 URL: ' . $display);
         }
         if (strcasecmp($parts['scheme'], 'https') !== 0) {
-            throw WopException::configuration($fieldName . ' 须为 HTTPS 绝对 URL: ' . $trimmed);
+            throw WopException::configuration($fieldName . ' 须为 HTTPS 绝对 URL: ' . $display);
         }
         if (isset($parts['query']) || isset($parts['fragment'])) {
-            throw WopException::configuration($fieldName . ' 不得含 query 或 fragment: ' . $trimmed);
+            throw WopException::configuration($fieldName . ' 不得含 query 或 fragment: ' . $display);
+        }
+        if (isset($parts['user']) && ($parts['user'] !== '' || isset($parts['pass']))) {
+            // 畸形端口时 parse_url 把 `host:port` 整段留在 host 里
+            $host = preg_replace('/(?::\d+)+$/', '', $parts['host']);
+            throw WopException::configuration($fieldName . ' 不得含 user-info: ' . $host);
         }
 
         $path = $parts['path'] ?? '';
@@ -101,6 +113,37 @@ final class ConfigValidator
             $normalized = substr($normalized, 0, -1);
         }
         return $normalized;
+    }
+
+    /**
+     * 按 parse_url 结果重建地址并剥离 user-info：错误文案不回显凭据。
+     *
+     * @param array<string, int|string> $parts
+     */
+    private static function stripUserInfo(array $parts): string
+    {
+        return (isset($parts['scheme']) ? $parts['scheme'] . '://' : '//')
+            . $parts['host']
+            . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            . ($parts['path'] ?? '')
+            . (isset($parts['query']) ? '?' . $parts['query'] : '')
+            . (isset($parts['fragment']) ? '#' . $parts['fragment'] : '');
+    }
+
+    /**
+     * 解析不出 host 时取原串 authority 段（`//` 之后到首个 / ? #）最后一个 `@` 前的 user-info：parse_url 认不出的写法由它兜底。
+     */
+    private static function rawUserInfo(string $url): string
+    {
+        $start = strpos($url, '//');
+        if ($start === false) {
+            return '';
+        }
+        $rest = substr($url, $start + 2);
+        $authority = substr($rest, 0, strcspn($rest, '/?#'));
+        $at = strrpos($authority, '@');
+
+        return $at === false ? '' : substr($authority, 0, $at);
     }
 
     /** §7.7 API path 语法校验。 */

@@ -220,17 +220,21 @@ final class WopClient
 
     /**
      * 网关根地址归一：redirect 到配置层同口径（host 小写、去默认端口、去尾斜杠）。
-     * 解析失败（直接构造绕过校验）时退回仅去尾斜杠。
+     * 解析失败（直接构造绕过校验）时退回仅去尾斜杠；原串含 `@`（可能是凭据）的地址不退回，原样上抛校验异常。
      */
-    private static function normalizeGatewayRoot(string $root): string
+    private static function normalizeGatewayRoot(string $root, string $fieldName): string
     {
         $trimmed = \rtrim(\trim($root), '/');
         if ($trimmed === '') {
             return '';
         }
         try {
-            $normalized = ConfigValidator::validateGatewayUrl($trimmed, 'serverRoot');
-        } catch (WopException) {
+            $normalized = ConfigValidator::validateGatewayUrl($trimmed, $fieldName);
+        } catch (WopException $e) {
+            // 回退只留给非 HTTPS 测试地址：少/多斜杠等畸形写法 parse_url 认不出 user-info，libcurl 照样当凭据投出
+            if (str_contains($trimmed, '@')) {
+                throw $e;
+            }
             return $trimmed;
         }
         // 显式默认端口与省略等价（https://gw:443/x ≡ https://gw/x）
@@ -249,8 +253,8 @@ final class WopClient
         $seen = [];
         // 与配置层 validateGatewayUrl 同口径归一（host 小写、去默认端口、去尾斜杠）：
         // 直接构造 WopClient 不经该层，同一台网关的两种写法会各占一次重试预算
-        foreach ([$primary, ...$backups] as $raw) {
-            $root = self::normalizeGatewayRoot((string) $raw);
+        foreach ([$primary, ...$backups] as $index => $raw) {
+            $root = self::normalizeGatewayRoot((string) $raw, $index === 0 ? 'serverRoot' : 'backupServerRoots[' . ($index - 1) . ']');
             if ($root === '' || isset($seen[$root])) {
                 continue;
             }

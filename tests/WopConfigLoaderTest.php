@@ -110,7 +110,7 @@ final class WopConfigLoaderTest extends VectorCase
             'backupServerRoots' => ['https://ok.example.com/gateway', 'http://bad.example.com/gateway'],
         ]);
         $this->expectException(WopException::class);
-        $this->expectExceptionMessage('backupServerRoots[2] 须为 HTTPS 绝对 URL');
+        $this->expectExceptionMessage('backupServerRoots[1] 须为 HTTPS 绝对 URL');
         WopConfigLoader::loadPath($path);
     }
 

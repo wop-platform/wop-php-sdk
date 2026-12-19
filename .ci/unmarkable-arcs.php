@@ -20,7 +20,7 @@ declare(strict_types=1);
  */
 return [
     'Config/ConfigJsonParser.php' => [26, 36, 213, 217, 235, 267],
-    'Config/ConfigValidator.php' => [23, 26, 29, 32, 35, 65, 66, 67, 68, 81, 101, 117, 120, 123, 133],
+    'Config/ConfigValidator.php' => [23, 26, 29, 32, 35, 65, 66, 67, 68, 81, 91, 105, 106, 122, 125, 128, 138, 142, 143, 146, 155],
     'Config/WopConfigLoader.php' => [35, 36, 45, 52, 79, 80, 83, 84, 103, 104, 109, 116, 123, 128, 144, 152, 153],
     'RequestId.php' => [54],
     'Transport/TransportFactory.php' => [22],
