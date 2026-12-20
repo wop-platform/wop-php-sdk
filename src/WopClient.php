@@ -224,21 +224,40 @@ final class WopClient
      */
     private static function normalizeGatewayRoot(string $root, string $fieldName): string
     {
-        $trimmed = \rtrim(\trim($root), '/');
+        $trimmed = \trim($root);
         if ($trimmed === '') {
             return '';
         }
         try {
             $normalized = ConfigValidator::validateGatewayUrl($trimmed, $fieldName);
         } catch (WopException $e) {
-            // 回退只留给非 HTTPS 测试地址：少/多斜杠等畸形写法 parse_url 认不出 user-info，libcurl 照样当凭据投出
-            if (str_contains($trimmed, '@')) {
+            // 回退只留给非 HTTPS 测试地址（http://127.0.0.1:port）；含 @、空主机、反斜杠畸形写法按配置校验抛出
+            if (str_contains($trimmed, '@') || !self::allowsRootFallback($trimmed)) {
                 throw $e;
             }
-            return $trimmed;
+            return \rtrim($trimmed, '/');
         }
+        $normalized = \rtrim($normalized, '/');
         // 显式默认端口与省略等价（https://gw:443/x ≡ https://gw/x）
         return \preg_replace('#^https://([^/]+):443(/|$)#', 'https://$1$2', $normalized) ?? $normalized;
+    }
+
+    /** 仅非 HTTPS 测试地址（能解析出 host 且无反斜杠）与既有的无 `//` 写法回退；空主机、反斜杠地址等一律抛配置校验异常。 */
+    private static function allowsRootFallback(string $root): bool
+    {
+        $parts = \parse_url($root);
+        if (\is_array($parts) && isset($parts['scheme'], $parts['host'])) {
+            return \strcasecmp($parts['scheme'], 'https') !== 0
+                && !\str_contains($parts['host'], '\\');
+        }
+        if (str_contains($root, '://')) {
+            return false;
+        }
+        // `scheme:\\host` 双反斜杠写法不属旧无 `//` 写法，按配置校验拒绝
+        if (\preg_match('/^[a-z][a-z0-9+.-]*:/i', $root, $m) === 1) {
+            return !str_starts_with(substr($root, \strlen($m[0])), '\\\\');
+        }
+        return true;
     }
 
     /**

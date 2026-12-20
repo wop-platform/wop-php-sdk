@@ -175,9 +175,12 @@ vendor/bin/phpunit                  # 139 项断言全绿（含黄金向量套�
   此前被接受（配置路径凭据被静默剥离，直接 `new WopClient(...)` 更会原样投递），现在配置校验与请求级覆盖均抛 `WopException`，
   直接构造路径在首次 `execute` 时同样拒绝（零投递，含 `https:/user:pw@host`、`https:///user:pw@host` 等解析不出 host 的畸形写法，
   原串含 `@` 即拒）；空 user-info `https://@host` 仍放行；
+  直接构造入口与配置入口对空主机与 authority 反斜杠走同一套地址校验：空主机（`https:///gateway`、`https://////gateway`、`https://`）与 authority 含反斜杠
+  （`https://host\evil.example.com/gateway`、`https:\\host\gateway`）均拒绝、零投递（直接构造路径在首次 `execute` 时抛 `WopException`），
+  仅保留 `http://127.0.0.1:port` 这类非 HTTPS 测试地址的回退；
 - **网关地址拒绝文案**：文案不再回显凭据——user-info 拒绝只报 host（不带端口；解析不出 host 如 `https://u:p@` 时只报类别不带 host），
   其余地址类拒绝回显剥离 user-info 后的地址；解析不出 host 的地址原串含 `@` 时不回显、只报类别，不含 `@` 照旧回显原地址；
-- **`backupServerRoots` 序号从 0 起**：报错字段名与 JSON 数组下标一致（首项 `backupServerRoots[0]`）；类型错误沿用解析器现有的失败文案（如 `配置文件 JSON 解析失败: 期望字符串`），不带下标；
+- **`backupServerRoots` 序号从 0 起**：报错字段名与 JSON 数组下标一致（首项 `backupServerRoots[0]`）；配置文件入口中，类型错误沿用解析器现有的失败文案（如 `配置文件 JSON 解析失败: 期望字符串`），不带下标；
 - **请求级 serverRoot 覆盖**（`execute` 新增 `overrides` 参数）：单笔请求临时改投另一环境网关，
   `['serverRoot' => 'https://staging.example.com/gateway']`——候选集整组替换为该地址（归一化与构造期同口径），
   本笔 Failover 与跨网关重试关闭，失败异常原样上抛；签名只覆盖 path 不含 host，出向字节与不覆盖时一致；

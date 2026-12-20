@@ -373,6 +373,34 @@ final class ConfigLoadingGapTest extends VectorCase
         }
     }
 
+    /** authority 含反斜杠：配置入口按解析失败口径拒绝；含 @ 不回显地址。 */
+    public function testGatewayUrlBackslashAuthorityRejected(): void
+    {
+        $cases = [
+            'host 带反斜杠' => ['https://gw.example.com\\evil.example.com/gateway', 'serverRoot 不是合法 URL: https://gw.example.com\\evil.example.com/gateway'],
+            '路径段带反斜杠' => ['https://gw.example.com\\gateway\\..\\..\\evil', 'serverRoot 不是合法 URL: https://gw.example.com\\gateway\\..\\..\\evil'],
+            '空 userinfo 带反斜杠' => ['https://@gw.example.com\\evil/gateway', 'serverRoot 不是合法 URL'],
+        ];
+        foreach ($cases as $name => [$url, $expected]) {
+            try {
+                ConfigValidator::validateGatewayUrl($url, 'serverRoot');
+                $this->fail($name . ': 反斜杠地址应拒绝');
+            } catch (WopException $e) {
+                $this->assertSame($expected, $e->getMessage(), $name);
+            }
+        }
+    }
+
+    public function testBuilderBackslashAuthorityRootRejected(): void
+    {
+        try {
+            $this->baseBuilder()->serverRoot('https://gw.example.com\\evil.example.com/gateway')->build();
+            $this->fail('配置入口的反斜杠地址应拒绝');
+        } catch (WopException $e) {
+            $this->assertSame('serverRoot 不是合法 URL: https://gw.example.com\\evil.example.com/gateway', $e->getMessage());
+        }
+    }
+
     public function testGatewayUrlUserInfoMessageOmitsCredentials(): void
     {
         try {
@@ -505,6 +533,9 @@ final class ConfigLoadingGapTest extends VectorCase
             '端口非数字' => ['https://gw.example.com:abc/gateway', 'serverRoot 不是合法 URL: https://gw.example.com:abc/gateway'],
             '缺 scheme' => ['gw.example.com/gateway', 'serverRoot 不是合法 URL: gw.example.com/gateway'],
             '三斜杠' => ['https:///gateway', 'serverRoot 不是合法 URL: https:///gateway'],
+            '多斜杠空主机' => ['https://////gateway', 'serverRoot 不是合法 URL: https://////gateway'],
+            '裸 scheme' => ['https://', 'serverRoot 不是合法 URL: https://'],
+            '空 host 冒号' => ['https://:', 'serverRoot 不是合法 URL: https://:'],
             '端口越界' => ['https://gw.example.com:99999/gateway', 'serverRoot 不是合法 URL: https://gw.example.com:99999/gateway'],
         ];
         foreach ($cases as [$url, $expected]) {

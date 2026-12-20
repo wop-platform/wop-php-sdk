@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\DataProviderExternal;
 use Wop\Sdk\Config\HttpClientSettings;
 use Wop\Sdk\Config\WopSdkConfig;
@@ -278,6 +279,68 @@ final class FailoverTest extends VectorCase
         } catch (WopException $e) {
             self::assertSame('serverRoot 不得含 user-info: gw.example.com', $e->getMessage());
             self::assertStringNotContainsString('://', $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    /** 空主机与反斜杠畸形地址：直接构造同一套配置校验拒绝，零投递并回显原串。 */
+    public static function malformedGatewayRootProvider(): array
+    {
+        return [
+            '三斜杠空主机' => ['https:///gateway'],
+            '多斜杠空主机' => ['https://////gateway'],
+            '裸 scheme' => ['https://'],
+            '空 host 冒号' => ['https://:'],
+            '反斜杠 host' => ['https://gw.example.com\\evil.example.com/gateway'],
+            '双反斜杠无 host' => ['https:\\\\gw.example.com\\gateway'],
+            '反斜杠路径段' => ['https://gw.example.com\\gateway\\..\\..\\evil'],
+        ];
+    }
+
+    #[DataProvider('malformedGatewayRootProvider')]
+    public function testDirectConstructMalformedServerRootRejectedBeforeDelivery(string $root): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, $root);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('畸形 serverRoot 应拒绝: ' . $root);
+        } catch (WopException $e) {
+            self::assertSame('serverRoot 不是合法 URL: ' . $root, $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    #[DataProvider('malformedGatewayRootProvider')]
+    public function testDirectConstructMalformedBackupRootRejectedBeforeDelivery(string $root): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, self::PRIMARY, [self::BACKUP1, $root]);
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('畸形 backupServerRoots 应拒绝: ' . $root);
+        } catch (WopException $e) {
+            self::assertSame('backupServerRoots[1] 不是合法 URL: ' . $root, $e->getMessage());
+        }
+
+        self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+    }
+
+    public function testDirectConstructBackslashAuthorityWithAtDoesNotEchoAddress(): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+        $client = self::directClient($transport, 'https://@gw.example.com\\evil/gateway');
+
+        try {
+            $client->execute('POST', self::PATH, '{"a":1}');
+            self::fail('含 @ 的反斜杠畸形地址应拒绝');
+        } catch (WopException $e) {
+            self::assertSame('serverRoot 不是合法 URL', $e->getMessage());
+            self::assertStringNotContainsString('@', $e->getMessage());
         }
 
         self::assertSame([], $transport->urls, '拒绝须发生在投递前');

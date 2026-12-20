@@ -105,6 +105,9 @@ final class ConfigValidator
             $host = preg_replace('/(?::\d+)+$/', '', $parts['host']);
             throw WopException::configuration($fieldName . ' 不得含 user-info: ' . $host);
         }
+        if (str_contains($parts['host'], '\\')) {
+            throw WopException::configuration($fieldName . ' 不是合法 URL' . (str_contains($trimmed, '@') ? '' : ': ' . $trimmed));
+        }
 
         $path = $parts['path'] ?? '';
         $port = isset($parts['port']) ? ':' . $parts['port'] : '';
