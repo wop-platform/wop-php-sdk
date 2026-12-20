@@ -173,11 +173,12 @@ vendor/bin/phpunit                  # 139 项断言全绿（含黄金向量套�
 - 未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛；
 - **网关地址 user-info 收紧**：含非空 user-info 的 `serverRoot` / `backupServerRoots` / 请求级 `overrides.serverRoot`
   此前被接受（配置路径凭据被静默剥离，直接 `new WopClient(...)` 更会原样投递），现在配置校验与请求级覆盖均抛 `WopException`；
-  直接构造入口现在与配置入口走同一套地址校验：query/fragment、非法端口、非 HTTPS（下述测试地址回退除外）、控制字符、
+  直接构造入口与配置入口走同一套地址校验：query/fragment、非法端口、非 HTTPS（唯一例外见下）、控制字符、
   空主机（`https:///gateway`、`https://////gateway`、`https://`）、authority 含反斜杠（`https://host\evil.example.com/gateway`、`https:\\host\gateway`）、
-  凭据（含 `https:/user:pw@host`、`https:///user:pw@host` 等解析不出 host 的畸形写法，原串含 `@` 即拒）均在首次 `execute` 时抛 `WopException`、零投递；
-  原先因回退被接受的这类地址（如 `https://host/gateway?x=1`、`https://host:abc/gateway`、`foo://`）属破坏性收紧；
-  仅保留 `http://127.0.0.1:port` 这类非 HTTPS 测试地址的回退；空 user-info `https://@host` 仍放行；
+  缺 `//` 的畸形地址（`https:/host/gateway`、`https:\host\gateway`）、凭据（含 `https:/user:pw@host`、`https:///user:pw@host`，原串含 `@` 即拒）
+  均在首次 `execute` 时抛 `WopException`、零投递；
+  原先因回退被接受的这类地址（如 `https://host/gateway?x=1`、`https://host:abc/gateway`、`foo://`、`https:/host/gateway`）属破坏性收紧；
+  唯一例外是回环 http 测试地址（`http` scheme，host 仅 `127.0.0.1` / `localhost` / `::1`（含 `[::1]`），端口合法、不带 query/fragment 与控制字符）仍保留回退；空 user-info `https://@host` 仍放行；
 - **网关地址拒绝文案**：文案不再回显凭据——user-info 拒绝只报 host（不带端口；解析不出 host 如 `https://u:p@` 时只报类别不带 host），
   其余地址类拒绝回显剥离 user-info 后的地址；解析不出 host 的地址原串含 `@` 时不回显、只报类别，不含 `@` 照旧回显原地址；
 - **`backupServerRoots` 序号从 0 起**：报错字段名与 JSON 数组下标一致（首项 `backupServerRoots[0]`）；配置文件入口中，类型错误沿用解析器现有的失败文案（如 `配置文件 JSON 解析失败: 期望字符串`），不带下标；
