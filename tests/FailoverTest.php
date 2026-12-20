@@ -250,7 +250,7 @@ final class FailoverTest extends VectorCase
     /**
      * @param list<string> $backups
      */
-    private static function directClient(TransportInterface $transport, string $serverRoot, array $backups = []): WopClient
+    private static function directClient(TransportInterface $transport, string $serverRoot, array $backups = [], int $maxRetryCount = 0): WopClient
     {
         $keys = self::keys()['rsa3072'];
 
@@ -264,6 +264,7 @@ final class FailoverTest extends VectorCase
             $transport,
             $serverRoot,
             $backups,
+            $maxRetryCount,
         );
     }
 
@@ -295,7 +296,74 @@ final class FailoverTest extends VectorCase
             '反斜杠 host' => ['https://gw.example.com\\evil.example.com/gateway'],
             '双反斜杠无 host' => ['https:\\\\gw.example.com\\gateway'],
             '反斜杠路径段' => ['https://gw.example.com\\gateway\\..\\..\\evil'],
+            '无 // 单斜杠' => ['https:/host/gateway'],
+            '无 // 无斜杠' => ['https:host'],
+            '无 // 单反斜杠' => ['https:\\host\\gateway'],
+            '无 // 斜杠反斜杠' => ['https:/\\evil.example.com/gateway'],
+            '无 // 双反斜杠' => ['https:\\\\host\\gateway'],
+            '无 // 带 query' => ['https:/host/gateway?x=1'],
         ];
+    }
+
+    /** 非回环与带 query/fragment 的 http 地址：直接构造按配置校验拒绝、零投递。 */
+    public function testDirectConstructNonLoopbackHttpRejectedBeforeDelivery(): void
+    {
+        $cases = [
+            'HTTP://GW.EXAMPLE.COM:8443/gateway?x=1#f' => 'serverRoot 须为 HTTPS 绝对 URL: HTTP://GW.EXAMPLE.COM:8443/gateway?x=1#f',
+            'http://192.168.1.10:8080/gateway' => 'serverRoot 须为 HTTPS 绝对 URL: http://192.168.1.10:8080/gateway',
+            'http://127.0.0.1:8080/gateway?x=1' => 'serverRoot 须为 HTTPS 绝对 URL: http://127.0.0.1:8080/gateway?x=1',
+            'http://localhost/gateway#f' => 'serverRoot 须为 HTTPS 绝对 URL: http://localhost/gateway#f',
+        ];
+        foreach ($cases as $root => $expected) {
+            $transport = new ScriptedTransport(['ok']);
+            $client = self::directClient($transport, $root);
+
+            try {
+                $client->execute('POST', self::PATH, '{"a":1}');
+                self::fail('非回环 http 地址应拒绝: ' . $root);
+            } catch (WopException $e) {
+                self::assertSame($expected, $e->getMessage(), $root);
+            }
+
+            self::assertSame([], $transport->urls, '拒绝须发生在投递前');
+        }
+    }
+
+    /** 回环 http 测试地址（127.0.0.1 / localhost / [::1]）：唯一保留的回退，直连投递。 */
+    public static function loopbackHttpRootProvider(): array
+    {
+        return [
+            '127.0.0.1' => ['http://127.0.0.1:8080/gateway'],
+            'localhost' => ['http://localhost:8080/gateway'],
+            '::1' => ['http://[::1]:8080/gateway'],
+            '大写 HTTP' => ['HTTP://127.0.0.1:8080/gateway'],
+        ];
+    }
+
+    #[DataProvider('loopbackHttpRootProvider')]
+    public function testDirectConstructLoopbackHttpRootStillFallsBack(string $root): void
+    {
+        $transport = new ScriptedTransport(['ok']);
+
+        self::directClient($transport, $root)->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame([$root . self::PATH], $transport->urls);
+    }
+
+    public function testDirectConstructLoopbackHttpBackupRootStillFallsBack(): void
+    {
+        $transport = new ScriptedTransport([
+            new WopTransportException('connect refused', WopTransportException::PHASE_CONNECT),
+            'ok',
+        ]);
+
+        self::directClient($transport, self::PRIMARY, ['http://127.0.0.1:8080/gateway'], 1)
+            ->execute('POST', self::PATH, '{"a":1}');
+
+        self::assertSame(
+            [self::PRIMARY . self::PATH, 'http://127.0.0.1:8080/gateway' . self::PATH],
+            $transport->urls,
+        );
     }
 
     #[DataProvider('malformedGatewayRootProvider')]

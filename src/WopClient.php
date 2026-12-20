@@ -220,7 +220,7 @@ final class WopClient
 
     /**
      * 网关根地址归一：redirect 到配置层同口径（host 小写、去默认端口、去尾斜杠）。
-     * 解析失败（直接构造绕过校验）时退回仅去尾斜杠；原串含 `@`（可能是凭据）的地址不退回，原样上抛校验异常。
+     * 解析失败（直接构造绕过校验）时仅回环 http 测试地址退回仅去尾斜杠，其余按配置校验异常上抛。
      */
     private static function normalizeGatewayRoot(string $root, string $fieldName): string
     {
@@ -231,8 +231,8 @@ final class WopClient
         try {
             $normalized = ConfigValidator::validateGatewayUrl($trimmed, $fieldName);
         } catch (WopException $e) {
-            // 回退只留给非 HTTPS 测试地址（http://127.0.0.1:port）；含 @、空主机、反斜杠畸形写法按配置校验抛出
-            if (str_contains($trimmed, '@') || !self::allowsRootFallback($trimmed)) {
+            // 回退只留给回环 http 测试地址；含 @、空主机、反斜杠、非回环等其余地址按配置校验抛出
+            if (str_contains($trimmed, '@') || !self::isLoopbackHttpRoot($trimmed)) {
                 throw $e;
             }
             return \rtrim($trimmed, '/');
@@ -242,22 +242,26 @@ final class WopClient
         return \preg_replace('#^https://([^/]+):443(/|$)#', 'https://$1$2', $normalized) ?? $normalized;
     }
 
-    /** 仅非 HTTPS 测试地址（能解析出 host 且无反斜杠）与既有的无 `//` 写法回退；空主机、反斜杠地址等一律抛配置校验异常。 */
-    private static function allowsRootFallback(string $root): bool
+    /** 回环 http 测试地址：scheme=http、host 为 127.0.0.1/localhost/::1、端口合法、无 query/fragment/控制字符。 */
+    private static function isLoopbackHttpRoot(string $root): bool
     {
-        $parts = \parse_url($root);
-        if (\is_array($parts) && isset($parts['scheme'], $parts['host'])) {
-            return \strcasecmp($parts['scheme'], 'https') !== 0
-                && !\str_contains($parts['host'], '\\');
-        }
-        if (str_contains($root, '://')) {
+        if (\preg_match('/[\x00-\x1F\x7F]/', $root) === 1) {
             return false;
         }
-        // `scheme:\\host` 双反斜杠写法不属旧无 `//` 写法，按配置校验拒绝
-        if (\preg_match('/^[a-z][a-z0-9+.-]*:/i', $root, $m) === 1) {
-            return !str_starts_with(substr($root, \strlen($m[0])), '\\\\');
+        $parts = \parse_url($root);
+        if (!\is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
+            return false;
         }
-        return true;
+        if (\strcasecmp($parts['scheme'], 'http') !== 0 || isset($parts['query']) || isset($parts['fragment'])) {
+            return false;
+        }
+        if (isset($parts['port']) && (!\is_int($parts['port']) || $parts['port'] < 1 || $parts['port'] > 65535)) {
+            return false;
+        }
+        $host = \strtolower($parts['host']);
+
+        return \in_array($host, ['127.0.0.1', 'localhost', '::1', '[::1]'], true)
+            && !\str_contains($parts['host'], '\\');
     }
 
     /**
