@@ -509,7 +509,7 @@ final class WopClient
         } catch (WopException $e) {
             return VerifyResult::fail($e->getMessage());
         }
-        if (!$encryptHeader->isEncrypted() || $body === '') {
+        if (!$encryptHeader->isEncrypted()) {
             return VerifyResult::ok($body);
         }
 

@@ -184,6 +184,18 @@ final class WopClientTest extends VectorCase
         $this->assertTrue($result->ok);
     }
 
+    /** D3：x-wop-encrypt=L2 且空 body 不得直接 ok('') 跳过 DEK/信封/解密（F6 固定顺序）。 */
+    public function testVerifyResponseL2WithEmptyBodyDoesNotShortCircuit(): void
+    {
+        [$l2Headers] = $this->platformResponse('{"a":1}', 'L2', 1774340000000, 'respnonce00000000000000000000a');
+        $headers = [];
+        $this->buildSignedResponse($headers, '', $l2Headers['x-wop-encrypt'], 1774340000000, 'respnonce00000000000000000000a');
+        $result = $this->merchantClient->verifyResponse($headers, '', self::PATH);
+
+        $this->assertFalse($result->ok, 'L2 指令必须完成 DEK/信封/解密校验，空 body 不能短路为 ok');
+        $this->assertStringContainsString('信封', (string) $result->reason);
+    }
+
     /** F6-1 先验签：签名被篡改时，即使 digest 也不匹配，对外只报签名失败。 */
     public function testVerifyResponseSignatureCheckedBeforeDigest(): void
     {
