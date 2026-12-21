@@ -51,6 +51,15 @@ if ($result->ok) {
 `RequestDraft::headers` is an associative `name => value` array; curl needs `"$name: $value"`
 lines, the Guzzle adapter accepts arrays directly — `GuzzleTransport::send()` converts internally.
 
+## Select an API environment or version
+
+Merchants with access to the API can select one route per request.
+
+- Choose `prod`, `gray`, or `draft` with `x-wop-api-env`. Example: `$client->execute('POST', $path, $body, apiEnv: 'draft')`.
+- Choose a version number from 1 to 2147483647 with `x-wop-api-ver`. Use the API version number, not the database ID. Example: `$client->execute('POST', $path, $body, apiVer: 8)`.
+
+The SDK adds the selected header after signing. Neither header is signed. Setting both options fails before sending. Omit both for default routing. The gateway URL and API path stay the same.
+
 ## Key Preparation (D12 distribution contract)
 
 | Purpose | Format |
