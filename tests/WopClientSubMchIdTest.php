@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use Wop\Sdk\ApiEnvironment;
+use Wop\Sdk\ApiVersion;
 use Wop\Sdk\CanonicalRequest;
 use Wop\Sdk\Config\WopSdkConfig;
 use Wop\Sdk\RsaSigner;
@@ -25,7 +27,7 @@ final class WopClientSubMchIdTest extends VectorCase
     public function testApiRouteIsUnsigned(): void
     {
         $build = fn ($env, $ver) => $this->client->buildRequest(
-            'POST', self::PATH, '{"k":1}', 'L0', 1774340000000, self::NONCE, apiEnv: $env, apiVer: $ver
+            'POST', self::PATH, '{"k":1}', 'L0', 1774340000000, self::NONCE, apiRoute: self::route($env, $ver)
         );
         $base = $build(null, null);
         foreach ([['prod', null], ['gray', null], ['draft', null], [null, 1], [null, 2147483647], [null, null]] as [$env, $ver]) {
@@ -39,14 +41,27 @@ final class WopClientSubMchIdTest extends VectorCase
 
     public function testApiRouteRejectsInvalidOptions(): void
     {
-        foreach ([['gray', 8], ['test', null], ['GRAY', null], ['', null], [null, 'v8'], [null, -1], [null, 0], [null, 2147483648], [null, 1.5]] as [$env, $ver]) {
+        foreach ([-1, 0, 2147483648] as $version) {
             try {
-                $this->client->buildRequest('GET', self::PATH, apiEnv: $env, apiVer: $ver);
+                new ApiVersion($version);
                 self::fail('Invalid route accepted');
             } catch (WopException $e) {
-                self::assertStringContainsString('api', $e->getMessage());
+                self::assertStringContainsString('apiVersion', $e->getMessage());
             }
         }
+        foreach (['test', 'GRAY', '', 'v8', 1.5, [ApiEnvironment::Gray, new ApiVersion(8)]] as $invalid) {
+            try {
+                $this->client->buildRequest('GET', self::PATH, apiRoute: $invalid);
+                self::fail('Invalid route accepted');
+            } catch (\TypeError $e) {
+                self::assertStringContainsString('apiRoute', $e->getMessage());
+            }
+        }
+    }
+
+    private static function route(?string $env, ?int $ver): ApiEnvironment|ApiVersion|null
+    {
+        return $env !== null ? ApiEnvironment::from($env) : ($ver === null ? null : new ApiVersion($ver));
     }
 
     protected function setUp(): void
@@ -188,7 +203,7 @@ final class WopClientSubMchIdTest extends VectorCase
         self::assertTrue(RsaSigner::verify($canonical, $sign->signature, $keys['publicSpkiB64']));
 
         foreach ([['prod', null], ['gray', null], ['draft', null], [null, 1], [null, 2147483647], [null, null]] as [$env, $ver]) {
-            $client->execute('POST', self::PATH, '{}', apiEnv: $env, apiVer: $ver);
+            $client->execute('POST', self::PATH, '{}', apiRoute: self::route($env, $ver));
             $sent = [];
             foreach ($transport->headers as $line) {
                 [$name, $value] = explode(': ', $line, 2);

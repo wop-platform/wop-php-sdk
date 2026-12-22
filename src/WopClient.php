@@ -123,15 +123,14 @@ final class WopClient
         ?string $requestId = null,
         ?string $subMchId = null,
         array $overrides = [],
-        ?string $apiEnv = null,
-        mixed $apiVer = null,
+        ApiEnvironment|ApiVersion|null $apiRoute = null,
     ): VerifyResult {
         if ($this->transport === null || $this->serverRoot === null) {
             throw WopException::configuration('未配置传输，无法 execute');
         }
         ConfigValidator::validateApiPath($path);
         $overrideServerRoot = self::resolveOverrideServerRoot($overrides);
-        $draft = $this->buildRequest($method, $path, $body, $level, null, null, null, $requestId, $subMchId, $apiEnv, $apiVer);
+        $draft = $this->buildRequest($method, $path, $body, $level, requestId: $requestId, subMchId: $subMchId, apiRoute: $apiRoute);
         $headerLines = [];
         foreach ($draft->headers as $name => $value) {
             $headerLines[] = $name . ': ' . $value;
@@ -301,18 +300,8 @@ final class WopClient
         ?\Closure $random = null,
         ?string $requestId = null,
         ?string $subMchId = null,
-        ?string $apiEnv = null,
-        mixed $apiVer = null,
+        ApiEnvironment|ApiVersion|null $apiRoute = null,
     ): RequestDraft {
-        if ($apiEnv !== null && $apiVer !== null) {
-            throw WopException::configuration('apiEnv 和 apiVer 不能同时设置');
-        }
-        if ($apiEnv !== null && !in_array($apiEnv, ['prod', 'gray', 'draft'], true)) {
-            throw WopException::configuration('apiEnv 仅支持 prod、gray、draft');
-        }
-        if ($apiVer !== null && (!is_int($apiVer) || $apiVer < 1 || $apiVer > 2147483647)) {
-            throw WopException::configuration('apiVer 必须是 1 到 2147483647 的整数');
-        }
         EncryptHeader::validateLevel($level);
         $payload = self::normalizeBody($body);
         // 附录 I/I2：requestId 构造即校验（fail-fast，不延迟到发送前）
@@ -378,11 +367,10 @@ final class WopClient
         // requestId 透传头（附录 I）：在签名落盘**之后**写入，保证不在 signedHeaders 冻结清单中；
         // 商户未传（含 trim 后为空）→ 缺省生成，最终头恒存在
         $headers[self::HEADER_REQUEST_ID] = $resolvedRequestId ?? RequestId::generate();
-        if ($apiEnv !== null) {
-            $headers['x-wop-api-env'] = $apiEnv;
-        }
-        if ($apiVer !== null) {
-            $headers['x-wop-api-ver'] = (string) $apiVer;
+        if ($apiRoute instanceof ApiEnvironment) {
+            $headers['x-wop-api-env'] = $apiRoute->value;
+        } elseif ($apiRoute instanceof ApiVersion) {
+            $headers['x-wop-api-ver'] = (string) $apiRoute->value;
         }
         // 附录 I/I3 日志义务：info 级打印最终透传头值，供网关 AccessLog 关联排查
         $line = self::HEADER_REQUEST_ID . '=' . $headers[self::HEADER_REQUEST_ID] . ' ' . \strtoupper($method) . ' ' . $path;
