@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Wop\Sdk\Tests;
 
+use Wop\Sdk\ApiEnvironment;
+use Wop\Sdk\ApiVersion;
 use Wop\Sdk\CanonicalRequest;
 use Wop\Sdk\Config\WopSdkConfig;
 use Wop\Sdk\RsaSigner;
@@ -21,6 +23,46 @@ final class WopClientSubMchIdTest extends VectorCase
     private const NONCE = '0123456789abcdef0123456789abcdef';
 
     private WopClient $client;
+
+    public function testApiRouteIsUnsigned(): void
+    {
+        $build = fn ($env, $ver) => $this->client->buildRequest(
+            'POST', self::PATH, '{"k":1}', 'L0', 1774340000000, self::NONCE, apiRoute: self::route($env, $ver)
+        );
+        $base = $build(null, null);
+        foreach ([['prod', null], ['gray', null], ['draft', null], [null, 1], [null, 2147483647], [null, null]] as [$env, $ver]) {
+            $draft = $build($env, $ver);
+            self::assertSame($env, $draft->header('x-wop-api-env'));
+            self::assertSame($ver === null ? null : (string) $ver, $draft->header('x-wop-api-ver'));
+            self::assertSame($base->header('x-wop-sign'), $draft->header('x-wop-sign'));
+            self::assertTrue($this->verifyDraft($draft));
+        }
+    }
+
+    public function testApiRouteRejectsInvalidOptions(): void
+    {
+        foreach ([-1, 0, 2147483648] as $version) {
+            try {
+                new ApiVersion($version);
+                self::fail('Invalid route accepted');
+            } catch (WopException $e) {
+                self::assertStringContainsString('apiVersion', $e->getMessage());
+            }
+        }
+        foreach (['test', 'GRAY', '', 'v8', 1.5, [ApiEnvironment::Gray, new ApiVersion(8)]] as $invalid) {
+            try {
+                $this->client->buildRequest('GET', self::PATH, apiRoute: $invalid);
+                self::fail('Invalid route accepted');
+            } catch (\TypeError $e) {
+                self::assertStringContainsString('apiRoute', $e->getMessage());
+            }
+        }
+    }
+
+    private static function route(?string $env, ?int $ver): ApiEnvironment|ApiVersion|null
+    {
+        return $env !== null ? ApiEnvironment::from($env) : ($ver === null ? null : new ApiVersion($ver));
+    }
 
     protected function setUp(): void
     {
@@ -159,6 +201,18 @@ final class WopClientSubMchIdTest extends VectorCase
             CanonicalRequest::canonicalHeaders(array_intersect_key($headers, array_flip($sign->signedHeaders)))
         );
         self::assertTrue(RsaSigner::verify($canonical, $sign->signature, $keys['publicSpkiB64']));
+
+        foreach ([['prod', null], ['gray', null], ['draft', null], [null, 1], [null, 2147483647], [null, null]] as [$env, $ver]) {
+            $client->execute('POST', self::PATH, '{}', apiRoute: self::route($env, $ver));
+            $sent = [];
+            foreach ($transport->headers as $line) {
+                [$name, $value] = explode(': ', $line, 2);
+                $sent[$name] = $value;
+            }
+            self::assertSame($env, $sent['x-wop-api-env'] ?? null);
+            self::assertSame($ver === null ? null : (string) $ver, $sent['x-wop-api-ver'] ?? null);
+            self::assertStringNotContainsString('x-wop-api-', $sent['x-wop-sign']);
+        }
     }
 
     private function verifyDraft(\Wop\Sdk\RequestDraft $draft): bool

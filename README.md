@@ -51,6 +51,15 @@ if ($result->ok) {
 `RequestDraft::headers` 为 `name => value` 关联数组；curl 需要 `"$name: $value"` 头行、
 Guzzle 适配器直接接受数组——`GuzzleTransport::send()` 内部完成转换。
 
+## 指定 API 环境或版本
+
+已获 API 授权的商户可为单次请求选择以下一项。
+
+- 按环境调用时，`x-wop-api-env` 可选 `prod`、`gray`、`draft`。例如 `$client->execute('POST', $path, $body, apiRoute: \Wop\Sdk\ApiEnvironment::Draft)`。
+- 按版本调用时，`x-wop-api-ver` 使用 API 业务版本号（1 至 2147483647），请勿填写版本记录 ID。例如 `$client->execute('POST', $path, $body, apiRoute: new \Wop\Sdk\ApiVersion(8))`。
+
+SDK 在签名完成后追加所选请求头，两个头均不参与签名。`apiRoute` 只接受一个环境枚举或业务版本对象。省略路由时沿用默认路由。网关地址和 API 路径保持不变。
+
 ## 密钥准备（D12 分发契约）
 
 | 用途 | 格式 |

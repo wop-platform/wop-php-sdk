@@ -123,13 +123,14 @@ final class WopClient
         ?string $requestId = null,
         ?string $subMchId = null,
         array $overrides = [],
+        ApiEnvironment|ApiVersion|null $apiRoute = null,
     ): VerifyResult {
         if ($this->transport === null || $this->serverRoot === null) {
             throw WopException::configuration('未配置传输，无法 execute');
         }
         ConfigValidator::validateApiPath($path);
         $overrideServerRoot = self::resolveOverrideServerRoot($overrides);
-        $draft = $this->buildRequest($method, $path, $body, $level, null, null, null, $requestId, $subMchId);
+        $draft = $this->buildRequest($method, $path, $body, $level, requestId: $requestId, subMchId: $subMchId, apiRoute: $apiRoute);
         $headerLines = [];
         foreach ($draft->headers as $name => $value) {
             $headerLines[] = $name . ': ' . $value;
@@ -326,6 +327,7 @@ final class WopClient
         ?\Closure $random = null,
         ?string $requestId = null,
         ?string $subMchId = null,
+        ApiEnvironment|ApiVersion|null $apiRoute = null,
     ): RequestDraft {
         EncryptHeader::validateLevel($level);
         $payload = self::normalizeBody($body);
@@ -392,6 +394,11 @@ final class WopClient
         // requestId 透传头（附录 I）：在签名落盘**之后**写入，保证不在 signedHeaders 冻结清单中；
         // 商户未传（含 trim 后为空）→ 缺省生成，最终头恒存在
         $headers[self::HEADER_REQUEST_ID] = $resolvedRequestId ?? RequestId::generate();
+        if ($apiRoute instanceof ApiEnvironment) {
+            $headers['x-wop-api-env'] = $apiRoute->value;
+        } elseif ($apiRoute instanceof ApiVersion) {
+            $headers['x-wop-api-ver'] = (string) $apiRoute->value;
+        }
         // 附录 I/I3 日志义务：info 级打印最终透传头值，供网关 AccessLog 关联排查
         $line = self::HEADER_REQUEST_ID . '=' . $headers[self::HEADER_REQUEST_ID] . ' ' . \strtoupper($method) . ' ' . $path;
         if (self::$outboundLogger !== null) {
