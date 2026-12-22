@@ -7,6 +7,7 @@ namespace Wop\Sdk;
 /** API 业务版本号。 */
 final readonly class ApiVersion
 {
+    /** 构造业务版本号（1 至 2147483647）。 */
     public function __construct(public int $value)
     {
         if ($value < 1 || $value > 2147483647) {
