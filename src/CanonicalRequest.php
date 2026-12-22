@@ -32,15 +32,35 @@ final class CanonicalRequest
         return $encoded;
     }
 
+    /** 附录 G2 空白类：空格、\t、\n、\x0B、\f、\r（不含 NUL）。 */
+    private const WHITESPACE = " \t\n\x0B\f\r";
+
     /**
-     * Trimall：去首尾空白，连续空白折叠为单个空格。
+     * Trimall：去首尾空白，连续空白折叠为单个空格（附录 G2）。
+     * 逐字节处理：非法 UTF-8 原样保留，不抹空内容；后续 URLEncode 按字节 %XX。
      */
     public static function trimall(?string $text): string
     {
         if ($text === null || $text === '') {
             return '';
         }
-        return \trim((string) \preg_replace('/\s+/u', ' ', $text));
+        $trimmed = \trim($text, self::WHITESPACE);
+        $out = '';
+        $inWhitespace = false;
+        $length = \strlen($trimmed);
+        for ($i = 0; $i < $length; $i++) {
+            $byte = $trimmed[$i];
+            if (\strpos(self::WHITESPACE, $byte) !== false) {
+                if (!$inWhitespace) {
+                    $out .= ' ';
+                    $inWhitespace = true;
+                }
+            } else {
+                $out .= $byte;
+                $inWhitespace = false;
+            }
+        }
+        return $out;
     }
 
     /**

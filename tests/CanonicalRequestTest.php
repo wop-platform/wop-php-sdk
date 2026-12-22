@@ -37,6 +37,24 @@ final class CanonicalRequestTest extends TestCase
         $this->assertSame('', CanonicalRequest::trimall(''));
     }
 
+    /** D1：非法 UTF-8 不得让整串内容被抹空；逐字节保留并由 URLEncode 编码。 */
+    public function testTrimallPreservesInvalidUtf8Content(): void
+    {
+        $this->assertSame("abc\xFF", CanonicalRequest::trimall("  abc\xFF  "));
+        $this->assertSame("a\xFF b", CanonicalRequest::trimall("a\xFF\t\nb"));
+        $this->assertSame('x-wop-appkey:abc%FF', CanonicalRequest::canonicalHeaders(['x-wop-appkey' => "abc\xFF"]));
+    }
+
+    /** D2：空白类严格按附录 G2（不含 NUL）；NUL 保留并编码为 %00。 */
+    public function testTrimallUsesG2WhitespaceClassOnly(): void
+    {
+        $this->assertSame("\0a\0", CanonicalRequest::trimall("\0a\0"));
+        $this->assertSame("\0a b\0", CanonicalRequest::trimall("\0a  b\0"));
+        $this->assertSame("\0 a \0", CanonicalRequest::trimall("\0\x0B\fa\r\n\t \0"));
+        $this->assertSame("a b", CanonicalRequest::trimall("\x0B\fa\r\n\t b \x0C"));
+        $this->assertSame('x-wop-appkey:%00a%00', CanonicalRequest::canonicalHeaders(['x-wop-appkey' => "\0a\0"]));
+    }
+
     public function testCanonicalHeadersLowercaseSortAndEncode(): void
     {
         // 故意乱序 + 大写 + 含空格值
